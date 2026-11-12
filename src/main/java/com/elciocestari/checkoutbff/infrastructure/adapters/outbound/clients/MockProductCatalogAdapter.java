@@ -10,11 +10,25 @@ import org.springframework.stereotype.Component;
 @Component
 public class MockProductCatalogAdapter implements ProductCatalogPort {
     private final Map<String, Product> products = Map.of(
+            "basico", new Product(
+                    "basico",
+                    "Plano Básico",
+                    "Assinatura mensal com catálogo essencial",
+                    new BigDecimal("19.90"),
+                    "BRL"
+            ),
             "premium", new Product(
                     "premium",
                     "Plano Premium",
                     "Assinatura mensal com catálogo completo",
                     new BigDecimal("39.90"),
+                    "BRL"
+            ),
+            "familia", new Product(
+                    "familia",
+                    "Plano Família",
+                    "Assinatura mensal com catálogo completo para até 4 perfis",
+                    new BigDecimal("59.90"),
                     "BRL"
             )
     );
