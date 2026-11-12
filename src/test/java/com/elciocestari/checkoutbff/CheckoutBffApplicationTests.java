@@ -1,6 +1,6 @@
 package com.elciocestari.checkoutbff;
 
-import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -52,8 +52,17 @@ class CheckoutBffApplicationTests {
                                 {"cartId":"%s","paymentMethod":{"name":"Cartão de Crédito","card":{"holderName":"Maria Silva","number":"4111111111111234","expiry":"12/30","cvv":"123"}}}
                                 """.formatted(cartId)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cartId").value(cartId))
                 .andExpect(jsonPath("$.status").value("APROVADO"))
-                .andExpect(jsonPath("$.lastDigits").value("1234"));
+                .andExpect(jsonPath("$.paidAt").isString())
+                .andExpect(jsonPath("$.payment.method").value("Cartão de Crédito"))
+                .andExpect(jsonPath("$.payment.lastDigits").value("1234"))
+                .andExpect(jsonPath("$.payment.amount").value(39.90))
+                .andExpect(jsonPath("$.payment.currency").value("BRL"))
+                .andExpect(jsonPath("$.products[0].slug").value("premium"))
+                .andExpect(jsonPath("$.products[0].name").value("Plano Premium"))
+                .andExpect(jsonPath("$.products[0].price").value(39.90))
+                .andExpect(jsonPath("$.products[0].description").doesNotExist());
 
         mockMvc.perform(post("/operations/checkout")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -110,6 +119,7 @@ class CheckoutBffApplicationTests {
                                 """.formatted(cartId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APROVADO"))
-                .andExpect(jsonPath("$.pixKey").value(containsString("@pix.example")));
+                .andExpect(jsonPath("$.payment.method").value("Pix"))
+                .andExpect(jsonPath("$.payment.lastDigits").value(matchesPattern("PIX-[0-9A-F]{8}")));
     }
 }

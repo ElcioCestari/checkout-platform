@@ -18,6 +18,7 @@ import com.elciocestari.checkoutbff.domain.models.CardInput;
 import com.elciocestari.checkoutbff.domain.models.PaymentCard;
 import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
+import com.elciocestari.checkoutbff.domain.models.CheckoutResult;
 import com.elciocestari.checkoutbff.domain.models.PaymentApprovedEvent;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
@@ -78,12 +79,17 @@ class CheckoutServiceTest {
     void approvesPaymentAndPublishesEvent() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
         when(paymentGateway.processPayment(creditCard, new BigDecimal("39.90"), sanitized("1234")))
-                .thenReturn(new PaymentResult(true, "1234", null));
+                .thenReturn(new PaymentResult(true, "1234"));
 
         var result = service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", card("4111 1111 1111 1234")));
 
         assertEquals("APROVADO", result.status());
-        assertEquals("1234", result.lastDigits());
+        assertEquals(Instant.parse("2026-11-12T12:00:00Z"), result.paidAt());
+        assertEquals(
+                new CheckoutResult.Payment("Cartão de Crédito", "1234", new BigDecimal("39.90"), "BRL"),
+                result.payment()
+        );
+        assertEquals(cart.products(), result.products());
         verify(cartRepository).approvePayment(cartId);
         verify(eventPublisher).publish(any(PaymentApprovedEvent.class));
         verify(cartRepository, never()).releasePayment(cartId);
@@ -93,7 +99,7 @@ class CheckoutServiceTest {
     void releasesCartForRetryWhenPaymentIsDeclined() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
         when(paymentGateway.processPayment(creditCard, new BigDecimal("39.90"), sanitized("0002")))
-                .thenReturn(new PaymentResult(false, null, null));
+                .thenReturn(new PaymentResult(false, null));
 
         assertThrows(
                 PaymentDeclinedException.class,
@@ -118,11 +124,13 @@ class CheckoutServiceTest {
     void acceptsPaymentMethodNameIgnoringCaseAndSurroundingSpaces() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
         when(paymentGateway.processPayment(pix, new BigDecimal("39.90"), null))
-                .thenReturn(new PaymentResult(true, null, "pix-code"));
+                .thenReturn(new PaymentResult(true, "PIX-ABC12345"));
 
         var result = service.execute(new CheckoutCommand(cartId, "  pix ", null));
 
         assertEquals("APROVADO", result.status());
+        assertEquals("Pix", result.payment().method());
+        assertEquals("PIX-ABC12345", result.payment().lastDigits());
     }
 
     @Test
@@ -180,7 +188,7 @@ class CheckoutServiceTest {
     void sendsOnlySanitizedCardDataToGateway() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
         when(paymentGateway.processPayment(eq(creditCard), any(), any()))
-                .thenReturn(new PaymentResult(true, "1111", null));
+                .thenReturn(new PaymentResult(true, "1111"));
 
         service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", card("4111111111111111")));
 

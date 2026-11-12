@@ -67,6 +67,7 @@ public class CheckoutService implements CheckoutUseCase {
             BigDecimal amount = cart.products().stream()
                     .map(Product::price)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
+            String currency = cart.products().getFirst().currency();
             var result = paymentGateway.processPayment(paymentMethod, amount, card);
             if (!result.approved()) {
                 throw new PaymentDeclinedException(cartId);
@@ -74,13 +75,16 @@ public class CheckoutService implements CheckoutUseCase {
 
             cartRepository.approvePayment(cartId);
             approved = true;
-            eventPublisher.publish(new PaymentApprovedEvent(
-                    cartId,
-                    amount,
-                    Instant.now(clock)
-            ));
+            Instant paidAt = Instant.now(clock);
+            eventPublisher.publish(new PaymentApprovedEvent(cartId, amount, paidAt));
 
-            return new CheckoutResult(cartId, "APROVADO", result.lastDigits(), result.pixKey());
+            return new CheckoutResult(
+                    cartId,
+                    "APROVADO",
+                    paidAt,
+                    new CheckoutResult.Payment(paymentMethod.name(), result.lastDigits(), amount, currency),
+                    cart.products()
+            );
         } finally {
             if (!approved) {
                 cartRepository.releasePayment(cartId);
