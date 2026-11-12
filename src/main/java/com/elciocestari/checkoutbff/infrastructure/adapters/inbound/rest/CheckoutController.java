@@ -2,7 +2,6 @@ package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest;
 
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
-import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutRequest;
@@ -45,16 +44,14 @@ public class CheckoutController {
         }
 
         UUID cartId;
-        PaymentMethod paymentMethod;
         try {
             cartId = UUID.fromString(request.cartId());
-            paymentMethod = PaymentMethod.fromCode(request.paymentMethod());
         } catch (IllegalArgumentException exception) {
-            throw new InvalidCheckoutException("Cart ID or payment method is invalid");
+            throw new InvalidCheckoutException("Cart ID is invalid");
         }
 
         return CheckoutResponse.from(checkoutUseCase.execute(
-                new CheckoutCommand(cartId, paymentMethod, request.lastDigits())
+                new CheckoutCommand(cartId, request.paymentMethod(), request.lastDigits())
         ));
     }
 }

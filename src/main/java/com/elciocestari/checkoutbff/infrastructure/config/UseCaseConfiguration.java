@@ -7,6 +7,7 @@ import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
 import org.slf4j.MDC;
 import org.springframework.context.annotation.Bean;
@@ -21,10 +22,10 @@ public class UseCaseConfiguration {
     @Bean
     PreCheckoutUseCase preCheckoutUseCase(
             ProductCatalogPort productCatalog,
-            PaymentGatewayPort paymentGateway,
+            PaymentMethodsPort paymentMethodsPort,
             CartRepositoryPort cartRepository
     ) {
-        return new PreCheckoutService(productCatalog, paymentGateway, cartRepository);
+        return new PreCheckoutService(productCatalog, paymentMethodsPort, cartRepository);
     }
 
     @Bean

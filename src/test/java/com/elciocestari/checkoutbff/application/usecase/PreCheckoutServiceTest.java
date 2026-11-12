@@ -8,9 +8,10 @@ import static org.mockito.Mockito.when;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
 import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
+import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
 import java.math.BigDecimal;
 import java.util.List;
@@ -26,7 +27,7 @@ class PreCheckoutServiceTest {
     @Mock
     private ProductCatalogPort productCatalog;
     @Mock
-    private PaymentGatewayPort paymentGateway;
+    private PaymentMethodsPort paymentMethodsPort;
     @Mock
     private CartRepositoryPort cartRepository;
 
@@ -34,7 +35,7 @@ class PreCheckoutServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new PreCheckoutService(productCatalog, paymentGateway, cartRepository);
+        service = new PreCheckoutService(productCatalog, paymentMethodsPort, cartRepository);
     }
 
     @Test
@@ -44,13 +45,14 @@ class PreCheckoutServiceTest {
                 new BigDecimal("39.90"), "BRL"
         );
         when(productCatalog.findBySlug("premium")).thenReturn(Optional.of(premium));
-        when(paymentGateway.getAvailablePaymentMethods()).thenReturn(List.of(PaymentMethod.PIX));
+        PaymentMethod pix = new PaymentMethod("Pix", PaymentMethodType.PIX);
+        when(paymentMethodsPort.findAvailable()).thenReturn(List.of(pix));
 
         var cart = service.execute(List.of("premium"));
 
         assertEquals(CartStatus.PENDING, cart.status());
         assertEquals(List.of(premium), cart.products());
-        assertEquals(List.of(PaymentMethod.PIX), cart.paymentMethods());
+        assertEquals(List.of(pix), cart.paymentMethods());
         verify(cartRepository).save(cart);
     }
 

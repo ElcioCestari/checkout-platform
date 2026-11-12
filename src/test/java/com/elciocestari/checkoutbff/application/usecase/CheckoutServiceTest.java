@@ -15,6 +15,7 @@ import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
 import com.elciocestari.checkoutbff.domain.models.PaymentApprovedEvent;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
+import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
@@ -42,13 +43,15 @@ class CheckoutServiceTest {
     private CheckoutService service;
     private UUID cartId;
     private Cart cart;
+    private final PaymentMethod creditCard = new PaymentMethod("Cartão de Crédito", PaymentMethodType.CREDIT_CARD);
+    private final PaymentMethod pix = new PaymentMethod("Pix", PaymentMethodType.PIX);
 
     @BeforeEach
     void setUp() {
         service = new CheckoutService(cartRepository, paymentGateway, eventPublisher);
         cartId = UUID.randomUUID();
         Product product = new Product("premium", "Plano Premium", "Plano", new BigDecimal("39.90"), "BRL");
-        cart = new Cart(cartId, List.of(product), List.of(PaymentMethod.CREDIT_CARD, PaymentMethod.PIX),
+        cart = new Cart(cartId, List.of(product), List.of(creditCard, pix),
                 CartStatus.PENDING);
         when(cartRepository.findById(cartId)).thenReturn(Optional.of(cart));
     }
@@ -56,10 +59,10 @@ class CheckoutServiceTest {
     @Test
     void approvesPaymentAndPublishesEvent() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(PaymentMethod.CREDIT_CARD, new BigDecimal("39.90"), "1234"))
+        when(paymentGateway.processPayment(creditCard, new BigDecimal("39.90"), "1234"))
                 .thenReturn(new PaymentResult(true, "1234", null));
 
-        var result = service.execute(new CheckoutCommand(cartId, PaymentMethod.CREDIT_CARD, "1234"));
+        var result = service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", "1234"));
 
         assertEquals("APROVADO", result.status());
         assertEquals("1234", result.lastDigits());
@@ -71,12 +74,12 @@ class CheckoutServiceTest {
     @Test
     void releasesCartForRetryWhenPaymentIsDeclined() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(PaymentMethod.CREDIT_CARD, new BigDecimal("39.90"), "0002"))
+        when(paymentGateway.processPayment(creditCard, new BigDecimal("39.90"), "0002"))
                 .thenReturn(new PaymentResult(false, null, null));
 
         assertThrows(
                 PaymentDeclinedException.class,
-                () -> service.execute(new CheckoutCommand(cartId, PaymentMethod.CREDIT_CARD, "0002"))
+                () -> service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", "0002"))
         );
 
         verify(cartRepository).releasePayment(cartId);
@@ -87,10 +90,21 @@ class CheckoutServiceTest {
     void rejectsPaymentForUnapprovedMethod() {
         assertThrows(
                 PaymentMethodNotAvailableException.class,
-                () -> service.execute(new CheckoutCommand(cartId, PaymentMethod.DEBIT_CARD, "1234"))
+                () -> service.execute(new CheckoutCommand(cartId, "Cartão de Débito", "1234"))
         );
 
         verify(cartRepository, never()).claimPayment(cartId);
+    }
+
+    @Test
+    void acceptsPaymentMethodNameIgnoringCaseAndSurroundingSpaces() {
+        when(cartRepository.claimPayment(cartId)).thenReturn(true);
+        when(paymentGateway.processPayment(pix, new BigDecimal("39.90"), null))
+                .thenReturn(new PaymentResult(true, null, "pix-code"));
+
+        var result = service.execute(new CheckoutCommand(cartId, "  pix ", null));
+
+        assertEquals("APROVADO", result.status());
     }
 
     @Test
@@ -100,7 +114,7 @@ class CheckoutServiceTest {
 
         assertThrows(
                 DuplicatePaymentException.class,
-                () -> service.execute(new CheckoutCommand(cartId, PaymentMethod.CREDIT_CARD, "1234"))
+                () -> service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", "1234"))
         );
 
         verify(cartRepository, never()).claimPayment(cartId);

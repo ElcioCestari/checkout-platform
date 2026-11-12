@@ -1,26 +1,18 @@
 package com.elciocestari.checkoutbff.domain.models;
 
-import java.util.Arrays;
+import java.util.Objects;
 
-public enum PaymentMethod {
-    CREDIT_CARD("Cartão de Crédito"),
-    DEBIT_CARD("Cartão de Débito"),
-    PIX("Pix");
-
-    private final String displayName;
-
-    PaymentMethod(String displayName) {
-        this.displayName = displayName;
+public record PaymentMethod(String name, PaymentMethodType type) {
+    public PaymentMethod {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(type, "type");
     }
 
-    public String displayName() {
-        return displayName;
+    public boolean requiresCard() {
+        return type.requiresCard();
     }
 
-    public static PaymentMethod fromCode(String code) {
-        return Arrays.stream(values())
-                .filter(method -> method.name().equalsIgnoreCase(code))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Invalid payment method"));
+    public boolean matches(String requestedName) {
+        return requestedName != null && name.equalsIgnoreCase(requestedName.trim());
     }
 }

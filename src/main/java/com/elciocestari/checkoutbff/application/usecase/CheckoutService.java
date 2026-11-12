@@ -31,7 +31,8 @@ public class CheckoutService implements CheckoutUseCase {
 
     @Override
     public CheckoutResult execute(CheckoutCommand command) {
-        if (command == null || command.cartId() == null || command.paymentMethod() == null) {
+        if (command == null || command.cartId() == null
+                || command.paymentMethodName() == null || command.paymentMethodName().isBlank()) {
             throw new InvalidCheckoutException("Cart ID and payment method are required");
         }
 
@@ -40,10 +41,11 @@ public class CheckoutService implements CheckoutUseCase {
         if (cart.status() == CartStatus.APPROVED) {
             throw new DuplicatePaymentException(cartId);
         }
-        if (!cart.paymentMethods().contains(command.paymentMethod())) {
-            throw new PaymentMethodNotAvailableException(cartId);
-        }
-        validatePaymentDetails(command.paymentMethod(), command.lastDigits());
+        PaymentMethod paymentMethod = cart.paymentMethods().stream()
+                .filter(method -> method.matches(command.paymentMethodName()))
+                .findFirst()
+                .orElseThrow(() -> new PaymentMethodNotAvailableException(cartId));
+        validatePaymentDetails(paymentMethod, command.lastDigits());
         if (!cartRepository.claimPayment(cartId)) {
             throw new DuplicatePaymentException(cartId);
         }
@@ -54,7 +56,7 @@ public class CheckoutService implements CheckoutUseCase {
                     .map(Product::price)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             var result = paymentGateway.processPayment(
-                    command.paymentMethod(),
+                    paymentMethod,
                     amount,
                     command.lastDigits()
             );
@@ -79,10 +81,10 @@ public class CheckoutService implements CheckoutUseCase {
     }
 
     private void validatePaymentDetails(PaymentMethod method, String lastDigits) {
-        if (method == PaymentMethod.PIX && lastDigits != null && !lastDigits.isBlank()) {
+        if (!method.requiresCard() && lastDigits != null && !lastDigits.isBlank()) {
             throw new InvalidCheckoutException("Card digits must not be provided for Pix");
         }
-        if (method != PaymentMethod.PIX && (lastDigits == null || !lastDigits.matches("\\d{4}"))) {
+        if (method.requiresCard() && (lastDigits == null || !lastDigits.matches("\\d{4}"))) {
             throw new InvalidCheckoutException("Exactly four card digits are required");
         }
     }

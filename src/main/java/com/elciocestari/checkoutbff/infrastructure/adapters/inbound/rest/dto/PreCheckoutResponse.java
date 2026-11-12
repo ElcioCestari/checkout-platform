@@ -26,7 +26,7 @@ public record PreCheckoutResponse(UUID cartId, List<ProductResponse> products, L
 
     public record PaymentMethodResponse(String name) {
         private static PaymentMethodResponse from(PaymentMethod paymentMethod) {
-            return new PaymentMethodResponse(paymentMethod.displayName());
+            return new PaymentMethodResponse(paymentMethod.name());
         }
     }
 }

@@ -7,23 +7,23 @@ import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
 import java.util.List;
 import java.util.UUID;
 
 public class PreCheckoutService implements PreCheckoutUseCase {
     private final ProductCatalogPort productCatalog;
-    private final PaymentGatewayPort paymentGateway;
+    private final PaymentMethodsPort paymentMethodsPort;
     private final CartRepositoryPort cartRepository;
 
     public PreCheckoutService(
             ProductCatalogPort productCatalog,
-            PaymentGatewayPort paymentGateway,
+            PaymentMethodsPort paymentMethodsPort,
             CartRepositoryPort cartRepository
     ) {
         this.productCatalog = productCatalog;
-        this.paymentGateway = paymentGateway;
+        this.paymentMethodsPort = paymentMethodsPort;
         this.cartRepository = cartRepository;
     }
 
@@ -38,7 +38,7 @@ public class PreCheckoutService implements PreCheckoutUseCase {
                 .map(slug -> productCatalog.findBySlug(slug)
                         .orElseThrow(() -> new ProductNotFoundException(slug)))
                 .toList();
-        var paymentMethods = paymentGateway.getAvailablePaymentMethods();
+        var paymentMethods = paymentMethodsPort.findAvailable();
         if (paymentMethods == null || paymentMethods.isEmpty()) {
             throw new InvalidCheckoutException("No payment methods are currently available");
         }

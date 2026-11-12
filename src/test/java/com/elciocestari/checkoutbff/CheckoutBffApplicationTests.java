@@ -38,6 +38,7 @@ class CheckoutBffApplicationTests {
                 .andExpect(header().exists("X-Trace-Id"))
                 .andExpect(jsonPath("$.products[0].name").value("Plano Premium"))
                 .andExpect(jsonPath("$.paymentMethods.length()").value(3))
+                .andExpect(jsonPath("$.paymentMethods[0].name").value("Cartão de Crédito"))
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
@@ -48,7 +49,7 @@ class CheckoutBffApplicationTests {
         mockMvc.perform(post("/operations/checkout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"cartId":"%s","paymentMethod":"CREDIT_CARD","lastDigits":"1234"}
+                                {"cartId":"%s","paymentMethod":"Cartão de Crédito","lastDigits":"1234"}
                                 """.formatted(cartId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APROVADO"))
@@ -57,7 +58,7 @@ class CheckoutBffApplicationTests {
         mockMvc.perform(post("/operations/checkout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"cartId":"%s","paymentMethod":"CREDIT_CARD","lastDigits":"1234"}
+                                {"cartId":"%s","paymentMethod":"Cartão de Crédito","lastDigits":"1234"}
                                 """.formatted(cartId)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DUPLICATE_PAYMENT"))
@@ -80,7 +81,7 @@ class CheckoutBffApplicationTests {
         mockMvc.perform(post("/operations/checkout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"cartId":"%s","paymentMethod":"CREDIT_CARD","lastDigits":"0002"}
+                                {"cartId":"%s","paymentMethod":"Cartão de Crédito","lastDigits":"0002"}
                                 """.formatted(cartId)))
                 .andExpect(status().isPaymentRequired())
                 .andExpect(jsonPath("$.displayType").value("BLOCK"))
@@ -105,7 +106,7 @@ class CheckoutBffApplicationTests {
         mockMvc.perform(post("/operations/checkout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"cartId":"%s","paymentMethod":"PIX"}
+                                {"cartId":"%s","paymentMethod":"Pix"}
                                 """.formatted(cartId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APROVADO"))
