@@ -1,6 +1,7 @@
 package com.elciocestari.checkoutbff;
 
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -121,5 +122,68 @@ class CheckoutBffApplicationTests {
                 .andExpect(jsonPath("$.status").value("APROVADO"))
                 .andExpect(jsonPath("$.payment.method").value("Pix"))
                 .andExpect(jsonPath("$.payment.lastDigits").value(matchesPattern("PIX-[0-9A-F]{8}")));
+    }
+
+    @Test
+    void malformedJsonReturnsErrorContract() throws Exception {
+        mockMvc.perform(post("/operations/checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cartId\":"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.displayType").value("BLOCK"))
+                .andExpect(jsonPath("$.errorCode").value("INVALID_JSON"))
+                .andExpect(jsonPath("$.frontendError.primaryButton.label").isString());
+    }
+
+    @Test
+    void unsupportedMediaTypeReturnsErrorContract() throws Exception {
+        mockMvc.perform(post("/operations/pre-checkout")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("premium"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_MEDIA_TYPE"))
+                .andExpect(jsonPath("$.frontendError.primaryButton.url").isString());
+    }
+
+    @Test
+    void wrongHttpMethodReturnsErrorContract() throws Exception {
+        mockMvc.perform(get("/operations/checkout"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.errorCode").value("METHOD_NOT_ALLOWED"))
+                .andExpect(jsonPath("$.frontendError.primaryButton.url").isString());
+    }
+
+    @Test
+    void unknownRouteReturnsErrorContract() throws Exception {
+        mockMvc.perform(post("/operations/unknown")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("RESOURCE_NOT_FOUND"))
+                .andExpect(jsonPath("$.frontendError.primaryButton.url").isString());
+    }
+
+    @Test
+    void unavailablePaymentMethodIsIntervention() throws Exception {
+        String preCheckoutBody = mockMvc.perform(post("/operations/pre-checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"products":[{"slug":"basico"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String cartId = objectMapper.readTree(preCheckoutBody).get("cartId").asText();
+
+        mockMvc.perform(post("/operations/checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"cartId":"%s","paymentMethod":{"name":"Boleto"}}
+                                """.formatted(cartId)))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.displayType").value("INTERVENTION"))
+                .andExpect(jsonPath("$.errorCode").value("PAYMENT_METHOD_NOT_AVAILABLE"))
+                .andExpect(jsonPath("$.cartId").value(cartId));
     }
 }
