@@ -2,6 +2,7 @@ package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest;
 
 import com.elciocestari.checkoutbff.domain.exceptions.CartNotFoundException;
 import com.elciocestari.checkoutbff.domain.exceptions.DuplicatePaymentException;
+import com.elciocestari.checkoutbff.domain.exceptions.InvalidCardException;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
@@ -60,6 +61,15 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_REQUEST, "BLOCK", "PAYMENT_METHOD_NOT_AVAILABLE", exception.cartId(),
                 "P-1004", "Meio de pagamento indisponível", "Escolha um dos meios de pagamento disponíveis.",
                 "Trocar meio de pagamento", "/checkout/pagamento", null, null
+        );
+    }
+
+    @ExceptionHandler(InvalidCardException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidCard(InvalidCardException exception) {
+        return error(
+                HttpStatus.UNPROCESSABLE_CONTENT, "INTERVENTION", "INVALID_CARD", exception.cartId(),
+                "P-1006", "Dados de pagamento inválidos", "Revise os dados do cartão e tente novamente.",
+                "Revisar dados", "/checkout/pagamento", "Trocar meio de pagamento", "/checkout/pagamento"
         );
     }
 

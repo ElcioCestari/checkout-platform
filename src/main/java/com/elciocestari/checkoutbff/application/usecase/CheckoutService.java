@@ -2,6 +2,7 @@ package com.elciocestari.checkoutbff.application.usecase;
 
 import com.elciocestari.checkoutbff.domain.exceptions.CartNotFoundException;
 import com.elciocestari.checkoutbff.domain.exceptions.DuplicatePaymentException;
+import com.elciocestari.checkoutbff.domain.exceptions.InvalidCardException;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
@@ -11,22 +12,33 @@ import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class CheckoutService implements CheckoutUseCase {
+    private static final Pattern CARD_NUMBER = Pattern.compile("\\d{13,19}");
+    private static final Pattern CVV = Pattern.compile("\\d{3,4}");
+    private static final Pattern EXPIRY = Pattern.compile("(0[1-9]|1[0-2])/(\\d{2}|\\d{4})");
+
     private final CartRepositoryPort cartRepository;
     private final PaymentGatewayPort paymentGateway;
     private final EventPublisherPort eventPublisher;
+    private final Clock clock;
 
     public CheckoutService(
             CartRepositoryPort cartRepository,
             PaymentGatewayPort paymentGateway,
-            EventPublisherPort eventPublisher
+            EventPublisherPort eventPublisher,
+            Clock clock
     ) {
         this.cartRepository = cartRepository;
         this.paymentGateway = paymentGateway;
         this.eventPublisher = eventPublisher;
+        this.clock = clock;
     }
 
     @Override
@@ -45,7 +57,7 @@ public class CheckoutService implements CheckoutUseCase {
                 .filter(method -> method.matches(command.paymentMethodName()))
                 .findFirst()
                 .orElseThrow(() -> new PaymentMethodNotAvailableException(cartId));
-        validatePaymentDetails(paymentMethod, command.lastDigits());
+        PaymentCard card = sanitizeCard(cartId, paymentMethod, command.card());
         if (!cartRepository.claimPayment(cartId)) {
             throw new DuplicatePaymentException(cartId);
         }
@@ -55,11 +67,7 @@ public class CheckoutService implements CheckoutUseCase {
             BigDecimal amount = cart.products().stream()
                     .map(Product::price)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            var result = paymentGateway.processPayment(
-                    paymentMethod,
-                    amount,
-                    command.lastDigits()
-            );
+            var result = paymentGateway.processPayment(paymentMethod, amount, card);
             if (!result.approved()) {
                 throw new PaymentDeclinedException(cartId);
             }
@@ -69,7 +77,7 @@ public class CheckoutService implements CheckoutUseCase {
             eventPublisher.publish(new PaymentApprovedEvent(
                     cartId,
                     amount,
-                    Instant.now()
+                    Instant.now(clock)
             ));
 
             return new CheckoutResult(cartId, "APROVADO", result.lastDigits(), result.pixKey());
@@ -80,12 +88,41 @@ public class CheckoutService implements CheckoutUseCase {
         }
     }
 
-    private void validatePaymentDetails(PaymentMethod method, String lastDigits) {
-        if (!method.requiresCard() && lastDigits != null && !lastDigits.isBlank()) {
-            throw new InvalidCheckoutException("Card digits must not be provided for Pix");
+    private PaymentCard sanitizeCard(UUID cartId, PaymentMethod method, CardInput card) {
+        if (!method.requiresCard()) {
+            if (card != null) {
+                throw new InvalidCardException(cartId, "Card data must not be provided for " + method.name());
+            }
+            return null;
         }
-        if (method.requiresCard() && (lastDigits == null || !lastDigits.matches("\\d{4}"))) {
-            throw new InvalidCheckoutException("Exactly four card digits are required");
+        if (card == null) {
+            throw new InvalidCardException(cartId, "Card data is required for " + method.name());
         }
+        if (card.holderName() == null || card.holderName().isBlank()) {
+            throw new InvalidCardException(cartId, "Card holder name is required");
+        }
+        String number = card.number() == null ? "" : card.number().replaceAll("[\\s-]", "");
+        if (!CARD_NUMBER.matcher(number).matches()) {
+            throw new InvalidCardException(cartId, "Card number is invalid");
+        }
+        if (card.cvv() == null || !CVV.matcher(card.cvv()).matches()) {
+            throw new InvalidCardException(cartId, "Card CVV is invalid");
+        }
+        YearMonth expiry = parseExpiry(cartId, card.expiry());
+        if (expiry.isBefore(YearMonth.now(clock))) {
+            throw new InvalidCardException(cartId, "Card is expired");
+        }
+        return new PaymentCard(card.holderName().trim(), number.substring(number.length() - 4), expiry);
+    }
+
+    private YearMonth parseExpiry(UUID cartId, String expiry) {
+        Matcher matcher = expiry == null ? null : EXPIRY.matcher(expiry.trim());
+        if (matcher == null || !matcher.matches()) {
+            throw new InvalidCardException(cartId, "Card expiry must be MM/YY or MM/YYYY");
+        }
+        int month = Integer.parseInt(matcher.group(1));
+        String yearText = matcher.group(2);
+        int year = yearText.length() == 2 ? 2000 + Integer.parseInt(yearText) : Integer.parseInt(yearText);
+        return YearMonth.of(year, month);
     }
 }

@@ -9,6 +9,7 @@ import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
+import java.time.Clock;
 import org.slf4j.MDC;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -32,9 +33,15 @@ public class UseCaseConfiguration {
     CheckoutUseCase checkoutUseCase(
             CartRepositoryPort cartRepository,
             PaymentGatewayPort paymentGateway,
-            EventPublisherPort eventPublisher
+            EventPublisherPort eventPublisher,
+            Clock clock
     ) {
-        return new CheckoutService(cartRepository, paymentGateway, eventPublisher);
+        return new CheckoutService(cartRepository, paymentGateway, eventPublisher, clock);
+    }
+
+    @Bean
+    Clock clock() {
+        return Clock.systemUTC();
     }
 
     @Bean

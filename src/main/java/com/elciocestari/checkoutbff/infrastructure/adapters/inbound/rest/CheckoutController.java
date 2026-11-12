@@ -1,6 +1,7 @@
 package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest;
 
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
+import com.elciocestari.checkoutbff.domain.models.CardInput;
 import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
 import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
@@ -39,7 +40,8 @@ public class CheckoutController {
 
     @PostMapping("/checkout")
     public CheckoutResponse checkout(@RequestBody CheckoutRequest request) {
-        if (request == null || request.cartId() == null || request.paymentMethod() == null) {
+        if (request == null || request.cartId() == null || request.paymentMethod() == null
+                || request.paymentMethod().name() == null) {
             throw new InvalidCheckoutException("Cart ID and payment method are required");
         }
 
@@ -51,7 +53,11 @@ public class CheckoutController {
         }
 
         return CheckoutResponse.from(checkoutUseCase.execute(
-                new CheckoutCommand(cartId, request.paymentMethod(), request.lastDigits())
+                new CheckoutCommand(cartId, request.paymentMethod().name(), toCardInput(request.paymentMethod().card()))
         ));
+    }
+
+    private static CardInput toCardInput(CheckoutRequest.CardRequest card) {
+        return card == null ? null : new CardInput(card.holderName(), card.number(), card.expiry(), card.cvv());
     }
 }
