@@ -1,0 +1,60 @@
+package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest;
+
+import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
+import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
+import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
+import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
+import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutRequest;
+import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutResponse;
+import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.PreCheckoutRequest;
+import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.PreCheckoutResponse;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/operations")
+public class CheckoutController {
+    private final PreCheckoutUseCase preCheckoutUseCase;
+    private final CheckoutUseCase checkoutUseCase;
+
+    public CheckoutController(PreCheckoutUseCase preCheckoutUseCase, CheckoutUseCase checkoutUseCase) {
+        this.preCheckoutUseCase = preCheckoutUseCase;
+        this.checkoutUseCase = checkoutUseCase;
+    }
+
+    @PostMapping("/pre-checkout")
+    public PreCheckoutResponse preCheckout(@RequestBody PreCheckoutRequest request) {
+        if (request == null || request.products() == null) {
+            throw new InvalidCheckoutException("Products are required");
+        }
+        return PreCheckoutResponse.from(preCheckoutUseCase.execute(
+                request.products().stream()
+                        .map(product -> product == null ? null : product.slug())
+                        .toList()
+        ));
+    }
+
+    @PostMapping("/checkout")
+    public CheckoutResponse checkout(@RequestBody CheckoutRequest request) {
+        if (request == null || request.cartId() == null || request.paymentMethod() == null) {
+            throw new InvalidCheckoutException("Cart ID and payment method are required");
+        }
+
+        UUID cartId;
+        PaymentMethod paymentMethod;
+        try {
+            cartId = UUID.fromString(request.cartId());
+            paymentMethod = PaymentMethod.fromCode(request.paymentMethod());
+        } catch (IllegalArgumentException exception) {
+            throw new InvalidCheckoutException("Cart ID or payment method is invalid");
+        }
+
+        return CheckoutResponse.from(checkoutUseCase.execute(
+                new CheckoutCommand(cartId, paymentMethod, request.lastDigits())
+        ));
+    }
+}

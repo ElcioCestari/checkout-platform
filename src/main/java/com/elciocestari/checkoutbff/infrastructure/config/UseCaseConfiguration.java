@@ -1,0 +1,65 @@
+package com.elciocestari.checkoutbff.infrastructure.config;
+
+import com.elciocestari.checkoutbff.application.usecase.CheckoutService;
+import com.elciocestari.checkoutbff.application.usecase.PreCheckoutService;
+import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
+import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
+import org.slf4j.MDC;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.TaskDecorator;
+import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+@Configuration
+@EnableAsync
+public class UseCaseConfiguration {
+    @Bean
+    PreCheckoutUseCase preCheckoutUseCase(
+            ProductCatalogPort productCatalog,
+            PaymentGatewayPort paymentGateway,
+            CartRepositoryPort cartRepository
+    ) {
+        return new PreCheckoutService(productCatalog, paymentGateway, cartRepository);
+    }
+
+    @Bean
+    CheckoutUseCase checkoutUseCase(
+            CartRepositoryPort cartRepository,
+            PaymentGatewayPort paymentGateway,
+            EventPublisherPort eventPublisher
+    ) {
+        return new CheckoutService(cartRepository, paymentGateway, eventPublisher);
+    }
+
+    @Bean
+    ThreadPoolTaskExecutor checkoutEventExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(100);
+        executor.setThreadNamePrefix("checkout-event-");
+        executor.setTaskDecorator(mdcTaskDecorator());
+        return executor;
+    }
+
+    private TaskDecorator mdcTaskDecorator() {
+        return task -> {
+            var contextMap = MDC.getCopyOfContextMap();
+            return () -> {
+                if (contextMap != null) {
+                    MDC.setContextMap(contextMap);
+                }
+                try {
+                    task.run();
+                } finally {
+                    MDC.clear();
+                }
+            };
+        };
+    }
+}
