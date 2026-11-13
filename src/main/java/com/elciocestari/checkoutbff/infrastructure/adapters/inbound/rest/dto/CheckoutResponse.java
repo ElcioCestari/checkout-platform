@@ -1,6 +1,6 @@
 package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto;
 
-import com.elciocestari.checkoutbff.domain.models.CheckoutResult;
+import com.elciocestari.checkoutbff.application.result.CheckoutResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import java.math.BigDecimal;
 import java.time.Instant;

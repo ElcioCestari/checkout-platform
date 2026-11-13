@@ -1,5 +1,9 @@
 package com.elciocestari.checkoutbff.application.usecase;
 
+import com.elciocestari.checkoutbff.application.command.CardInput;
+import com.elciocestari.checkoutbff.application.command.CheckoutCommand;
+import com.elciocestari.checkoutbff.application.ports.inbound.CheckoutUseCase;
+import com.elciocestari.checkoutbff.application.result.CheckoutResult;
 import com.elciocestari.checkoutbff.domain.exceptions.CartNotFoundException;
 import com.elciocestari.checkoutbff.domain.exceptions.DuplicatePaymentException;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCardException;
@@ -7,7 +11,6 @@ import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
 import com.elciocestari.checkoutbff.domain.models.*;
-import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;

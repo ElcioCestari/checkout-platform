@@ -2,8 +2,8 @@ package com.elciocestari.checkoutbff.infrastructure.config;
 
 import com.elciocestari.checkoutbff.application.usecase.CheckoutService;
 import com.elciocestari.checkoutbff.application.usecase.PreCheckoutService;
-import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
-import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.application.ports.inbound.CheckoutUseCase;
+import com.elciocestari.checkoutbff.application.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;

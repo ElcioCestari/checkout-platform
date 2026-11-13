@@ -1,10 +1,11 @@
 package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest;
 
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
-import com.elciocestari.checkoutbff.domain.models.CardInput;
-import com.elciocestari.checkoutbff.domain.models.CheckoutCommand;
-import com.elciocestari.checkoutbff.domain.ports.inbound.CheckoutUseCase;
-import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.application.command.CardInput;
+import com.elciocestari.checkoutbff.application.command.CheckoutCommand;
+import com.elciocestari.checkoutbff.application.command.PreCheckoutCommand;
+import com.elciocestari.checkoutbff.application.ports.inbound.CheckoutUseCase;
+import com.elciocestari.checkoutbff.application.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutRequest;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutResponse;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.PreCheckoutRequest;
@@ -31,11 +32,11 @@ public class CheckoutController {
         if (request == null || request.products() == null) {
             throw new InvalidCheckoutException("Products are required");
         }
-        return PreCheckoutResponse.from(preCheckoutUseCase.execute(
+        return PreCheckoutResponse.from(preCheckoutUseCase.execute(new PreCheckoutCommand(
                 request.products().stream()
                         .map(product -> product == null ? null : product.slug())
                         .toList()
-        ));
+        )));
     }
 
     @PostMapping("/checkout")

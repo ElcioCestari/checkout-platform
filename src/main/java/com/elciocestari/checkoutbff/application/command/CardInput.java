@@ -1,4 +1,4 @@
-package com.elciocestari.checkoutbff.domain.models;
+package com.elciocestari.checkoutbff.application.command;
 
 /**
  * Raw card data received for a single checkout attempt. Lives only in memory during the

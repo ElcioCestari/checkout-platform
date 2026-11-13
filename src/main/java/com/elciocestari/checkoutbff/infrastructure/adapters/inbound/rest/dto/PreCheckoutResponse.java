@@ -1,6 +1,6 @@
 package com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto;
 
-import com.elciocestari.checkoutbff.domain.models.Cart;
+import com.elciocestari.checkoutbff.application.result.PreCheckoutResult;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import java.math.BigDecimal;
@@ -8,11 +8,11 @@ import java.util.List;
 import java.util.UUID;
 
 public record PreCheckoutResponse(UUID cartId, List<ProductResponse> products, List<PaymentMethodResponse> paymentMethods) {
-    public static PreCheckoutResponse from(Cart cart) {
+    public static PreCheckoutResponse from(PreCheckoutResult result) {
         return new PreCheckoutResponse(
-                cart.cartId(),
-                cart.products().stream().map(ProductResponse::from).toList(),
-                cart.paymentMethods().stream().map(PaymentMethodResponse::from).toList()
+                result.cartId(),
+                result.products().stream().map(ProductResponse::from).toList(),
+                result.paymentMethods().stream().map(PaymentMethodResponse::from).toList()
         );
     }
 

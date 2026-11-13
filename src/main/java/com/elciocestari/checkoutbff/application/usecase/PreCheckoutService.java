@@ -1,11 +1,13 @@
 package com.elciocestari.checkoutbff.application.usecase;
 
+import com.elciocestari.checkoutbff.application.command.PreCheckoutCommand;
+import com.elciocestari.checkoutbff.application.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.application.result.PreCheckoutResult;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
 import com.elciocestari.checkoutbff.domain.models.Cart;
 import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.Product;
-import com.elciocestari.checkoutbff.domain.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
@@ -28,7 +30,8 @@ public class PreCheckoutService implements PreCheckoutUseCase {
     }
 
     @Override
-    public Cart execute(List<String> productSlugs) {
+    public PreCheckoutResult execute(PreCheckoutCommand command) {
+        List<String> productSlugs = command == null ? null : command.productSlugs();
         if (productSlugs == null || productSlugs.isEmpty()
                 || productSlugs.stream().anyMatch(slug -> slug == null || slug.isBlank())) {
             throw new InvalidCheckoutException("At least one valid product slug is required");
@@ -45,6 +48,6 @@ public class PreCheckoutService implements PreCheckoutUseCase {
 
         Cart cart = new Cart(UUID.randomUUID(), products, paymentMethods, CartStatus.PENDING);
         cartRepository.save(cart);
-        return cart;
+        return new PreCheckoutResult(cart.cartId(), cart.products(), cart.paymentMethods());
     }
 }

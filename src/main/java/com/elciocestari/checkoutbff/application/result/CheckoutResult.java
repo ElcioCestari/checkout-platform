@@ -1,5 +1,6 @@
-package com.elciocestari.checkoutbff.domain.models;
+package com.elciocestari.checkoutbff.application.result;
 
+import com.elciocestari.checkoutbff.domain.models.Product;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;

@@ -1,4 +1,4 @@
-package com.elciocestari.checkoutbff.domain.models;
+package com.elciocestari.checkoutbff.application.command;
 
 import java.util.UUID;
 

@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.elciocestari.checkoutbff.application.command.PreCheckoutCommand;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
+import com.elciocestari.checkoutbff.domain.models.Cart;
 import com.elciocestari.checkoutbff.domain.models.CartStatus;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
@@ -19,6 +21,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -48,18 +51,20 @@ class PreCheckoutServiceTest {
         PaymentMethod pix = new PaymentMethod("Pix", PaymentMethodType.PIX);
         when(paymentMethodsPort.findAvailable()).thenReturn(List.of(pix));
 
-        var cart = service.execute(List.of("premium"));
+        var result = service.execute(new PreCheckoutCommand(List.of("premium")));
 
-        assertEquals(CartStatus.PENDING, cart.status());
-        assertEquals(List.of(premium), cart.products());
-        assertEquals(List.of(pix), cart.paymentMethods());
-        verify(cartRepository).save(cart);
+        ArgumentCaptor<Cart> savedCart = ArgumentCaptor.forClass(Cart.class);
+        verify(cartRepository).save(savedCart.capture());
+        assertEquals(CartStatus.PENDING, savedCart.getValue().status());
+        assertEquals(savedCart.getValue().cartId(), result.cartId());
+        assertEquals(List.of(premium), result.products());
+        assertEquals(List.of(pix), result.paymentMethods());
     }
 
     @Test
     void failsWhenProductDoesNotExist() {
         when(productCatalog.findBySlug("missing")).thenReturn(Optional.empty());
 
-        assertThrows(ProductNotFoundException.class, () -> service.execute(List.of("missing")));
+        assertThrows(ProductNotFoundException.class, () -> service.execute(new PreCheckoutCommand(List.of("missing"))));
     }
 }
