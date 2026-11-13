@@ -1,0 +1,11 @@
+target/
+.git/
+.idea/
+.vscode/
+*.iml
+http/
+*.md
+*.MD
+*.pdf
+Dockerfile
+docker-compose.yml
