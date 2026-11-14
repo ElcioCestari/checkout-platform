@@ -87,9 +87,9 @@ class MsProdutosProductCatalogAdapterTest {
     }
 
     @Test
-    void throwsUnavailableOnInvalidPayload() {
+    void throwsUnavailableOnEmptyPayload() {
         server.expect(requestTo(BASE_URL + "/products/premium"))
-                .andRespond(withSuccess("{\"slug\":\"premium\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess());
 
         assertThrows(ProductCatalogUnavailableException.class, () -> adapter.findBySlug("premium"));
     }

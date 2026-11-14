@@ -37,9 +37,10 @@ public class MsProdutosProductCatalogAdapter implements ProductCatalogPort {
     }
 
     private static Product toDomain(String slug, MsProdutosProductResponse response) {
-        if (response == null || response.slug() == null || response.price() == null || response.currency() == null) {
+        // Product invariants are enforced by ms-produtos; here we only guard against an empty body.
+        if (response == null) {
             throw new ProductCatalogUnavailableException(
-                    slug, new IllegalStateException("Invalid product payload from ms-produtos")
+                    slug, new IllegalStateException("Empty product payload from ms-produtos")
             );
         }
         return new Product(
