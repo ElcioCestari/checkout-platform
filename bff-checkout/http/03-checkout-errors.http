@@ -1,0 +1,245 @@
+# Altere a porta abaixo se a aplicação não estiver em 8080 (ex.: APP_PORT=8090 no docker compose)
+@baseUrl = http://localhost:8080
+
+# Erros de regra de negócio no checkout.
+# Execute primeiro o pré-checkout abaixo: os demais cenários reutilizam {{errorCartId}}.
+# Nenhum cenário deste arquivo aprova o carrinho, exceto o último (retry após recusa).
+
+### Pré-checkout para os cenários de erro
+POST {{baseUrl}}/operations/pre-checkout
+Content-Type: application/json
+
+{"products":[{"slug":"premium"}]}
+
+> {% client.global.set("errorCartId", response.body.cartId); %}
+
+### Cartão terminado em 0002 é recusado (PAYMENT_DECLINED)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "4000000000000002", "expiry": "12/30", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("402 PAYMENT_DECLINED BLOCK com RETRY", () => {
+        client.assert(response.status === 402);
+        client.assert(response.body.errorCode === "PAYMENT_DECLINED");
+        client.assert(response.body.displayType === "BLOCK");
+        client.assert(response.body.frontendError.primaryButton.url === "RETRY");
+        client.assert(response.body.frontendError.secondaryButton);
+    });
+%}
+
+### Meio de pagamento fora da lista do carrinho (PAYMENT_METHOD_NOT_AVAILABLE)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {"name": "Boleto"}
+}
+
+> {%
+    client.test("422 PAYMENT_METHOD_NOT_AVAILABLE INTERVENTION", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "PAYMENT_METHOD_NOT_AVAILABLE");
+        client.assert(response.body.displayType === "INTERVENTION");
+    });
+%}
+
+### Cartão sem dados do cartão (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {"name": "Cartão de Crédito"}
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Pix com dados de cartão (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Pix",
+    "card": {"holderName": "Maria Silva", "number": "4111111111111111", "expiry": "12/30", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Número de cartão inválido (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "1234", "expiry": "12/30", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Cartão vencido (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "4111111111111111", "expiry": "01/20", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Validade em formato inválido (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "4111111111111111", "expiry": "2030-12", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### CVV inválido (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "4111111111111111", "expiry": "12/30", "cvv": "12"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Titular ausente (INVALID_CARD)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"number": "4111111111111111", "expiry": "12/30", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("422 INVALID_CARD", () => {
+        client.assert(response.status === 422);
+        client.assert(response.body.errorCode === "INVALID_CARD");
+    });
+%}
+
+### Carrinho inexistente (CART_NOT_FOUND)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "00000000-0000-0000-0000-000000000000",
+  "paymentMethod": {"name": "Pix"}
+}
+
+> {%
+    client.test("404 CART_NOT_FOUND", () => {
+        client.assert(response.status === 404);
+        client.assert(response.body.errorCode === "CART_NOT_FOUND");
+        client.assert(response.body.cartId === "00000000-0000-0000-0000-000000000000");
+    });
+%}
+
+### cartId em formato inválido (INVALID_REQUEST)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "nao-e-um-uuid",
+  "paymentMethod": {"name": "Pix"}
+}
+
+> {%
+    client.test("400 INVALID_REQUEST", () => {
+        client.assert(response.status === 400);
+        client.assert(response.body.errorCode === "INVALID_REQUEST");
+    });
+%}
+
+### paymentMethod ausente (INVALID_REQUEST)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{"cartId": "{{errorCartId}}"}
+
+> {%
+    client.test("400 INVALID_REQUEST", () => {
+        client.assert(response.status === 400);
+        client.assert(response.body.errorCode === "INVALID_REQUEST");
+    });
+%}
+
+### Retry após recusa: o carrinho volta a aceitar pagamento (aprovado)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{errorCartId}}",
+  "paymentMethod": {"name": "Pix"}
+}
+
+> {%
+    client.test("200 APROVADO após recusa anterior", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.status === "APROVADO");
+    });
+%}

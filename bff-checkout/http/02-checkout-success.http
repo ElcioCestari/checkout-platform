@@ -1,0 +1,113 @@
+# Altere a porta abaixo se a aplicação não estiver em 8080 (ex.: APP_PORT=8090 no docker compose)
+@baseUrl = http://localhost:8080
+
+# Fluxos de sucesso. Cada cenário cria seu próprio carrinho no pré-checkout.
+### 1a. Cartão de crédito — pré-checkout
+POST {{baseUrl}}/operations/pre-checkout
+Content-Type: application/json
+
+{"products":[{"slug":"premium"}]}
+
+> {% client.global.set("creditCartId", response.body.cartId); %}
+
+### 1b. Cartão de crédito — checkout aprovado
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{creditCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {
+      "holderName": "Maria Silva",
+      "number": "4111 1111 1111 1111",
+      "expiry": "12/30",
+      "cvv": "123"
+    }
+  }
+}
+
+> {%
+    client.test("200 APROVADO com últimos 4 dígitos", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.status === "APROVADO");
+        client.assert(response.body.paidAt);
+        client.assert(response.body.payment.lastDigits === "1111");
+        client.assert(response.body.payment.amount === 39.90);
+        client.assert(response.body.payment.currency === "BRL");
+    });
+%}
+
+### 1c. Mesmo carrinho pago de novo (DUPLICATE_PAYMENT)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{creditCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Crédito",
+    "card": {"holderName": "Maria Silva", "number": "4111111111111111", "expiry": "12/30", "cvv": "123"}
+  }
+}
+
+> {%
+    client.test("409 DUPLICATE_PAYMENT", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.errorCode === "DUPLICATE_PAYMENT");
+        client.assert(response.body.displayType === "BLOCK");
+    });
+%}
+
+### 2a. Cartão de débito — pré-checkout (Básico + Família)
+POST {{baseUrl}}/operations/pre-checkout
+Content-Type: application/json
+
+{"products":[{"slug":"basico"},{"slug":"familia"}]}
+
+> {% client.global.set("debitCartId", response.body.cartId); %}
+
+### 2b. Cartão de débito — checkout aprovado (total 79,80)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{debitCartId}}",
+  "paymentMethod": {
+    "name": "Cartão de Débito",
+    "card": {"holderName": "João Souza", "number": "5555-4444-3333-1234", "expiry": "08/2029", "cvv": "456"}
+  }
+}
+
+> {%
+    client.test("200 APROVADO com soma dos produtos", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.payment.lastDigits === "1234");
+        client.assert(response.body.payment.amount === 79.80);
+        client.assert(response.body.products.length === 2);
+    });
+%}
+
+### 3a. Pix — pré-checkout
+POST {{baseUrl}}/operations/pre-checkout
+Content-Type: application/json
+
+{"products":[{"slug":"familia"}]}
+
+> {% client.global.set("pixCartId", response.body.cartId); %}
+
+### 3b. Pix — checkout aprovado (sem dados de cartão)
+POST {{baseUrl}}/operations/checkout
+Content-Type: application/json
+
+{
+  "cartId": "{{pixCartId}}",
+  "paymentMethod": {"name": "Pix"}
+}
+
+> {%
+    client.test("200 APROVADO com código Pix em lastDigits", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.payment.method === "Pix");
+        client.assert(/^PIX-[0-9A-F]{8}$/.test(response.body.payment.lastDigits));
+    });
+%}
