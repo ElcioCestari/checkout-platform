@@ -34,11 +34,15 @@ Os produtos vêm do microsserviço [`ms-produtos`](../ms-produtos) e os meios de
 | Local | Java 21 ou superior (o Maven vem pelo wrapper `./mvnw`) |
 | Docker | Docker e Docker Compose. Não precisa de Java na máquina |
 
-Stack: Java 21 · Spring Boot 4 (Web MVC, Actuator) · Resilience4j · JUnit 5 · Mockito · Docker.
+Stack: Java 21 · Spring Boot 4 (Web MVC, Actuator, Data JPA) · PostgreSQL · Flyway · Resilience4j · JUnit 5 · Mockito · Testcontainers · Docker.
+
+Os testes precisam do **Docker**, porque usam um PostgreSQL real via Testcontainers.
 
 ---
 
 ## Como subir
+
+O BFF precisa do **PostgreSQL** (banco `checkout_bff`) para subir: o Flyway cria as tabelas na inicialização. Para rodar localmente, suba só o banco do compose: `docker compose -f infrastructure/docker-compose.yml up -d postgres` (a partir da raiz do repositório).
 
 O pré-checkout depende do `ms-produtos` e do `ms-meios-pagamento`. Sem eles, o BFF sobe normalmente, mas o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE` ou `503 PAYMENT_METHODS_UNAVAILABLE`. O checkout não consulta o `ms-meios-pagamento`: usa os meios registrados no carrinho.
 
@@ -64,19 +68,25 @@ MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:90
 | `MS_MEIOS_PAGAMENTO_URL` | `http://localhost:8082` | URL base do `ms-meios-pagamento` |
 | `MS_MEIOS_PAGAMENTO_CONNECT_TIMEOUT` | `2s` | Timeout de conexão |
 | `MS_MEIOS_PAGAMENTO_READ_TIMEOUT` | `3s` | Timeout de leitura |
+| `BFF_DB_URL` | `jdbc:postgresql://localhost:5432/checkout_bff` | URL JDBC do banco do BFF |
+| `BFF_DB_USERNAME` | `checkout_bff` | Usuário do banco |
+| `BFF_DB_PASSWORD` | `checkout_bff` | Senha do banco (padrão só para desenvolvimento) |
 
 Circuit breaker e rate limit têm variáveis próprias, descritas em [Resiliência](#resiliência).
 
 ### Com Docker Compose
 
-O compose fica em `infrastructure/` e sobe o BFF junto com o `ms-produtos` e o `ms-meios-pagamento`. Veja o [README da raiz](../README.md#executando-as-três-aplicações-juntas).
+O compose fica em `infrastructure/` e sobe o BFF junto com o PostgreSQL, o `ms-produtos` e o `ms-meios-pagamento`. Veja o [README da raiz](../README.md#executando-as-três-aplicações-juntas).
 
 ### Com Docker (sem Compose)
 
 ```bash
 docker build -t checkout-bff .
-docker run --rm -p 8080:8080 checkout-bff
+docker run --rm -p 8080:8080 \
+  -e BFF_DB_URL=jdbc:postgresql://host.docker.internal:5432/checkout_bff checkout-bff
 ```
+
+Sem Compose, o container precisa alcançar um PostgreSQL. Ajuste `BFF_DB_URL` para o endereço do banco.
 
 Sobre a imagem:
 - O build é **multi-stage**: compila com JDK 21 e roda só com JRE 21.
@@ -104,6 +114,7 @@ Sobre a imagem:
 | `CheckoutBffApplicationTests` | Integração (`@SpringBootTest` + MockMvc) | Contratos HTTP de sucesso (crédito, débito e Pix), recusa, duplicidade, meio não oferecido, produto inexistente, catálogo e meios de pagamento indisponíveis, checkout usando os meios do carrinho com o `ms-meios-pagamento` fora do ar e erros de protocolo. Usa versões falsas dos microsserviços (`FakeMsProdutosServer` e `FakeMsMeiosPagamentoServer`, `HttpServer` do JDK), então não precisa dos serviços reais rodando |
 | `CircuitBreakerIntegrationTest` | Integração (proxy real do `@CircuitBreaker`) | Chamadas normais mantêm o circuito fechado, falhas abrem o circuito, circuito aberto devolve 503 no contrato de erro sem chamar o serviço, 404 não abre o circuito, circuitos independentes, recuperação em HALF_OPEN (fecha se o serviço voltou, reabre se falhar). Usa espera de 500ms para não deixar o teste lento |
 | `RateLimitIntegrationTest` | Integração (proxy real do `@RateLimiter`) | Requisições dentro do limite, 429 no contrato de erro, requisição bloqueada não processa o checkout, outros endpoints não afetados. Cada teste sobe um contexto novo, porque o limite é compartilhado |
+| `JpaCartRepositoryTest` | Integração (PostgreSQL via Testcontainers) | Gravação e leitura do carrinho mantendo a ordem e produtos repetidos, transições `PENDING → PROCESSING → APPROVED` e liberação para `PENDING`, transições inválidas, carrinho inexistente e **10 claims simultâneos do mesmo carrinho com só um vencedor** |
 | `HealthEndpointTest` | Integração | Health, liveness e readiness `UP` mesmo com os microsserviços fora do ar, sem detalhes, demais endpoints do Actuator não expostos |
 
 ### Chamadas manuais com arquivos `.http`
@@ -364,7 +375,7 @@ src/main/java/com/elciocestari/checkoutbff
     │   ├── clients/            # Mock do gateway de pagamento
     │   │   ├── msprodutos/     # Cliente HTTP do ms-produtos (adapter, DTO, propriedades)
     │   │   └── msmeiospagamento/ # Cliente HTTP do ms-meios-pagamento (adapter, DTO, propriedades)
-    │   ├── persistence/        # Repositório de carrinhos em memória
+    │   ├── persistence/        # Carrinhos no PostgreSQL (JpaCartRepository, entidade e repositório Spring Data)
     │   └── events/             # Publicação assíncrona do evento de pagamento aprovado
     └── config/                 # Casos de uso como beans, clientes HTTP, Clock, TraceIdFilter
 ```
@@ -427,8 +438,8 @@ curl -s http://localhost:8080/actuator/health/readiness
 
 - `show-details` e `show-components` estão em `never`: a resposta traz só o `status`, sem nomes de componentes, versões ou detalhes de infraestrutura.
 - **Liveness não depende de nenhum serviço externo.** Se dependesse, uma queda do `ms-produtos` faria o orquestrador reiniciar o BFF sem motivo.
-- **Readiness também não inclui os microsserviços.** O checkout de carrinhos já criados não precisa deles (os meios ficam no carrinho e o gateway é local), e o carrinho vive em memória nesta instância: tirar o BFF do tráfego por causa de um microsserviço bloquearia pagamentos que funcionariam. A falha de dependência é tratada por requisição, com 503 e circuit breaker.
-- Não há indicadores para banco, cache ou broker porque essas dependências ainda não existem.
+- **Readiness não inclui os microsserviços.** O checkout de carrinhos já criados não precisa deles (os meios ficam no carrinho e o gateway é local): tirar o BFF do tráfego por causa de um microsserviço bloquearia pagamentos que funcionariam. A falha de dependência é tratada por requisição, com 503 e circuit breaker.
+- **Readiness inclui o banco do BFF** (`readinessState,db`). Os carrinhos ficam no PostgreSQL, então sem ele nem o pré-checkout nem o checkout funcionam. Com o banco fora do ar, a readiness vai para `DOWN` (503), mas a liveness continua `UP`: o container não é reiniciado e volta a ficar pronto quando o banco retorna.
 
 ### Circuit breaker (Resilience4j)
 
@@ -534,7 +545,10 @@ HTTP/1.1 429
 
 ## Decisões e limitações
 
-- **Armazenamento em memória**: carrinhos e status de pagamento se perdem ao reiniciar. Não há expiração de carrinho.
+- **Carrinhos no PostgreSQL**: `JpaCartRepository` implementa `CartRepositoryPort` com Spring Data JPA, e o esquema vem das migrations do Flyway (`db/migration`). Os produtos ficam copiados no carrinho no momento do pré-checkout, sem chave estrangeira para o catálogo, que está em outro banco. A posição de cada item é guardada, então a ordem é mantida e o mesmo produto pode aparecer mais de uma vez. Só o **status** do pagamento é persistido: meio escolhido, data e últimos dígitos aparecem só na resposta. Número completo e CVV nunca são gravados.
+- **Concorrência no checkout**: `claimPayment` é um único `UPDATE ... WHERE status = 'PENDING'`. O PostgreSQL bloqueia a linha, então entre checkouts simultâneos do mesmo carrinho só um muda o status e os demais recebem `DUPLICATE_PAYMENT`. Cada operação do repositório é uma transação curta. O caso de uso **não** é transacional de propósito: nenhuma transação fica aberta durante a chamada ao gateway, e o claim já está gravado e visível para as outras requisições antes do pagamento.
+- **Carrinho preso em `PROCESSING`**: se o BFF cair entre o claim e a aprovação ou liberação, o carrinho fica em `PROCESSING` e novas tentativas recebem `DUPLICATE_PAYMENT`. Antes isso sumia com o restart, porque tudo ficava em memória. Não há rotina de recuperação nesta etapa.
+- **Sem expiração de carrinho**: carrinhos antigos ficam no banco.
 - **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient` e circuit breaker. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry automático.
 - **Meios de pagamento via HTTP**: `MsMeiosPagamentoPaymentMethodsAdapter` implementa `PaymentMethodsPort` com `RestClient`. Qualquer falha vira `PAYMENT_METHODS_UNAVAILABLE` (503). O contrato traz `name` e `type`; o `type` é traduzido para o `PaymentMethodType` do BFF, que decide se o meio exige cartão. O frontend continua recebendo só o `name`.
 - **Gateway simulado**: o gateway de pagamento ainda é um mock em `adapters/outbound/clients`.
@@ -544,7 +558,6 @@ HTTP/1.1 429
 
 ### Próximos passos possíveis
 
-- Persistir carrinhos em PostgreSQL ou MongoDB, implementando `CartRepositoryPort`.
 - Usar Redis como cache do catálogo, com um decorator de `ProductCatalogPort`.
 - Publicar o evento de pagamento aprovado em RabbitMQ ou Kafka, implementando `EventPublisherPort`.
 - Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.

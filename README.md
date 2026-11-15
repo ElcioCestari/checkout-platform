@@ -35,6 +35,21 @@ O caso de uso de pré-checkout não conhece HTTP nem os dados internos dos micro
 
 O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os meios oferecidos em cada carrinho e validar, no checkout, se o meio escolhido foi oferecido naquele carrinho continua sendo regra do BFF. O gateway de pagamento continua simulado dentro do BFF.
 
+## Persistência (PostgreSQL)
+
+Cada aplicação é dona dos próprios dados e acessa **só o seu banco**. Em desenvolvimento, um único container PostgreSQL hospeda os dois bancos, com usuários separados:
+
+| Aplicação | Banco / usuário | O que guarda | Implementação |
+|---|---|---|---|
+| `bff-checkout` | `checkout_bff` | Carrinhos (`cart`), produtos do carrinho no momento do pré-checkout (`cart_product`) e meios oferecidos (`cart_payment_method`) | `JpaCartRepository` implementa `CartRepositoryPort` |
+| `ms-produtos` | `ms_produtos` | Catálogo (`product`) | `JpaProductRepository` implementa `ProductRepository` |
+| `ms-meios-pagamento` | — | Continua em memória nesta etapa | `InMemoryPaymentMethodRepository` |
+
+- **Acesso:** Spring Data JPA. As entidades JPA ficam no pacote de persistência de cada aplicação, separadas dos modelos de domínio. Nenhuma classe de persistência é compartilhada.
+- **Esquema:** criado pelas migrations do Flyway de cada aplicação (`src/main/resources/db/migration`), na subida. O Hibernate só valida (`ddl-auto: validate`). O catálogo é inserido por uma migration.
+- **Bancos e usuários:** criados por `infrastructure/postgres/init-databases.sh`, na primeira subida do volume. Um usuário não consegue conectar no banco do outro.
+- **Dados de cartão:** o número completo e o CVV **nunca** são gravados. O carrinho guarda só o status do pagamento (`PENDING`, `PROCESSING`, `APPROVED`).
+
 ## Resiliência
 
 | Mecanismo | Onde | Resumo |
@@ -51,6 +66,8 @@ curl -s http://localhost:8082/actuator/health/readiness   # ms-meios-pagamento
 ```
 
 A liveness e a readiness do BFF **não** dependem dos microsserviços: com eles fora do ar, o BFF continua `UP` e o pré-checkout responde 503. Assim o BFF não é reiniciado nem tirado do tráfego à toa, e o checkout de carrinhos já criados continua funcionando.
+
+O **banco próprio** é diferente: a readiness do BFF e a do `ms-produtos` incluem o PostgreSQL, porque sem ele nenhuma das duas consegue atender. Com o banco fora do ar, a readiness vai para `DOWN` (503) e a liveness continua `UP`, então o container não é reiniciado à toa e volta a ficar pronto sozinho quando o banco retorna.
 
 Limitações: o rate limit é **global**, não por cliente (um cliente abusivo consome o limite de todos); fica em memória e é **local a cada instância** (com várias réplicas, cada uma conta separadamente); e não substitui a proteção contra pagamento duplicado. Configuração, exemplos de resposta e detalhes no [README do BFF](bff-checkout/README.md#resiliência).
 
@@ -83,12 +100,21 @@ Limitações: o rate limit é **global**, não por cliente (um cliente abusivo c
 
 | Forma de execução | Requisito |
 |---|---|
-| Local | Java 21 ou superior. O Maven vem pelo wrapper `./mvnw` de cada aplicação |
+| Local | Java 21 ou superior (o Maven vem pelo wrapper `./mvnw` de cada aplicação) e um PostgreSQL. O mais simples é subir só o do compose (veja abaixo) |
 | Docker | Docker e Docker Compose. Não precisa de Java na máquina |
+| Testes | Java 21 e **Docker**: os testes do BFF e do `ms-produtos` usam um PostgreSQL real via Testcontainers |
 
-Stack: Java 21 · Spring Boot 4.1 (Web MVC, Actuator) · Resilience4j (BFF) · JUnit 5 · Mockito · Docker.
+Stack: Java 21 · Spring Boot 4.1 (Web MVC, Actuator, Data JPA) · PostgreSQL 17 · Flyway · Resilience4j (BFF) · JUnit 5 · Mockito · Testcontainers · Docker.
 
 ## Executando cada aplicação individualmente
+
+O BFF e o `ms-produtos` precisam do PostgreSQL. Suba só o banco do compose, que já cria os dois bancos e usuários e publica a porta 5432:
+
+```bash
+docker compose -f infrastructure/docker-compose.yml up -d postgres
+```
+
+Os valores padrão de conexão (`localhost:5432`, usuário e senha iguais ao nome do banco) batem com os do compose. Para outro PostgreSQL, use `BFF_DB_URL`, `BFF_DB_USERNAME`, `BFF_DB_PASSWORD` e `MS_PRODUTOS_DB_URL`, `MS_PRODUTOS_DB_USERNAME`, `MS_PRODUTOS_DB_PASSWORD`.
 
 **ms-produtos** (porta 8081):
 
@@ -172,12 +198,33 @@ docker compose -f infrastructure/docker-compose.yml logs -f
 docker compose -f infrastructure/docker-compose.yml down
 ```
 
-Cada container tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`. Um container `healthy` indica que **a própria aplicação** está pronta, não que as dependências dela estejam no ar. Por isso o BFF só espera os microsserviços **iniciarem** (`depends_on` sem `service_healthy`): ele trata a ausência deles com 503 e circuit breaker, e esperar o `healthy` criaria um acoplamento artificial.
+O compose sobe quatro containers: `postgres`, `ms-produtos`, `ms-meios-pagamento` e `checkout-bff`.
 
-No compose, o BFF fala com os microsserviços pela rede interna, usando o nome do serviço: `MS_PRODUTOS_URL=http://ms-produtos:8081` e `MS_MEIOS_PAGAMENTO_URL=http://ms-meios-pagamento:8082`. As portas publicadas são 8080 (BFF), 8081 (ms-produtos) e 8082 (ms-meios-pagamento). Se estiverem em uso, troque com `APP_PORT`, `MS_PRODUTOS_PORT` e `MS_MEIOS_PAGAMENTO_PORT`:
+Cada aplicação tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. O PostgreSQL usa `pg_isready`. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`.
+
+Dependências entre containers:
+- O BFF e o `ms-produtos` **esperam o PostgreSQL ficar `healthy`** (`service_healthy`). O banco é uma dependência real: o Flyway roda na subida e a aplicação não funciona sem ele.
+- O BFF só espera os microsserviços **iniciarem** (`service_started`). Ele trata a ausência deles com 503 e circuit breaker, e esperar o `healthy` criaria um acoplamento artificial. Um container `healthy` indica que **a própria aplicação** está pronta, não que os serviços que ela chama estejam no ar.
+
+Os dados ficam no volume `postgres-data` e sobrevivem a `down` e a reinícios. O script `infrastructure/postgres/init-databases.sh`, que cria os bancos e usuários, **só roda quando o volume é criado**. Para recomeçar do zero (ou depois de mudar o script ou as senhas), apague o volume:
 
 ```bash
-APP_PORT=8090 MS_PRODUTOS_PORT=8091 MS_MEIOS_PAGAMENTO_PORT=8092 \
+docker compose -f infrastructure/docker-compose.yml down -v
+```
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `POSTGRES_PORT` | `5432` | Porta publicada do PostgreSQL |
+| `POSTGRES_PASSWORD` | `postgres` | Senha do superusuário |
+| `BFF_DB_PASSWORD` | `checkout_bff` | Senha do usuário `checkout_bff` |
+| `MS_PRODUTOS_DB_PASSWORD` | `ms_produtos` | Senha do usuário `ms_produtos` |
+
+As senhas padrão servem só para desenvolvimento.
+
+No compose, o BFF fala com os microsserviços pela rede interna, usando o nome do serviço: `MS_PRODUTOS_URL=http://ms-produtos:8081` e `MS_MEIOS_PAGAMENTO_URL=http://ms-meios-pagamento:8082`. As portas publicadas são 8080 (BFF), 8081 (ms-produtos), 8082 (ms-meios-pagamento) e 5432 (PostgreSQL). Se estiverem em uso, troque com `APP_PORT`, `MS_PRODUTOS_PORT`, `MS_MEIOS_PAGAMENTO_PORT` e `POSTGRES_PORT`:
+
+```bash
+APP_PORT=8090 MS_PRODUTOS_PORT=8091 MS_MEIOS_PAGAMENTO_PORT=8092 POSTGRES_PORT=5433 \
   docker compose -f infrastructure/docker-compose.yml up -d --build
 ```
 
@@ -193,11 +240,13 @@ cd ms-meios-pagamento && ./mvnw test
 
 Os testes do BFF **não** precisam dos microsserviços rodando. O teste de integração usa versões falsas do `ms-produtos` e do `ms-meios-pagamento` (`HttpServer` do JDK), e os testes dos adapters usam o `MockRestServiceServer`.
 
+Os testes do BFF e do `ms-produtos` **precisam do Docker**: o Testcontainers sobe um PostgreSQL 17 real e descartável (URL `jdbc:tc:` em `src/test/resources/application.properties`). Nenhum banco local é usado. Na primeira execução, a imagem `postgres:17-alpine` é baixada.
+
 Detalhes de API, contrato de erro, regras de negócio e coleções `.http` estão no [README do BFF](bff-checkout/README.md). Os contratos dos microsserviços estão nos READMEs do [ms-produtos](ms-produtos/README.md) e do [ms-meios-pagamento](ms-meios-pagamento/README.md).
 
 ## Próximos passos
 
-- PostgreSQL nos microsserviços, implementando `ProductRepository` e `PaymentMethodRepository`.
+- PostgreSQL no `ms-meios-pagamento`, implementando `PaymentMethodRepository`.
 - Redis como cache do catálogo e Kafka para o evento de pagamento aprovado.
 - Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.
 - Métricas e painéis dos circuit breakers e do rate limit.

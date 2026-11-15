@@ -1,6 +1,14 @@
 spring:
   application:
     name: checkout-bff
+  datasource:
+    url: ${BFF_DB_URL:jdbc:postgresql://localhost:5432/checkout_bff}
+    username: ${BFF_DB_USERNAME:checkout_bff}
+    password: ${BFF_DB_PASSWORD:checkout_bff}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # the schema is owned by Flyway (db/migration); Hibernate only checks it
 
 logging:
   pattern:
@@ -52,3 +60,7 @@ management:
       show-components: never
       probes:
         enabled: true
+      group:
+        readiness:
+          # Carts live in the database, so the BFF is not ready without it. The microservices stay out on purpose.
+          include: readinessState,db

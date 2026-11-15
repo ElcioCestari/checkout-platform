@@ -5,12 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.elciocestari.msprodutos.entity.Product;
 import com.elciocestari.msprodutos.exception.ProductNotFoundException;
-import com.elciocestari.msprodutos.repository.InMemoryProductRepository;
 import java.math.BigDecimal;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class ProductServiceTest {
-    private final ProductService service = new ProductService(new InMemoryProductRepository());
+    private static final Product PREMIUM = new Product(
+            "premium", "Plano Premium", "Assinatura mensal com catálogo completo", new BigDecimal("39.90"), "BRL"
+    );
+
+    private final ProductService service = new ProductService(
+            slug -> PREMIUM.slug().equals(slug) ? Optional.of(PREMIUM) : Optional.empty()
+    );
 
     @Test
     void returnsProductWhenSlugExists() {

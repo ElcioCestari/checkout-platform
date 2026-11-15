@@ -1,6 +1,14 @@
 spring:
   application:
     name: ms-produtos
+  datasource:
+    url: ${MS_PRODUTOS_DB_URL:jdbc:postgresql://localhost:5432/ms_produtos}
+    username: ${MS_PRODUTOS_DB_USERNAME:ms_produtos}
+    password: ${MS_PRODUTOS_DB_PASSWORD:ms_produtos}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # the schema is owned by Flyway (db/migration); Hibernate only checks it
 
 server:
   port: ${SERVER_PORT:8081}
@@ -16,3 +24,6 @@ management:
       show-components: never
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,db # the catalog cannot be served without its database
