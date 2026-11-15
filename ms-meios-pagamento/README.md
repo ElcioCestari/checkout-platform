@@ -34,6 +34,18 @@ Docker: `docker build -t ms-meios-pagamento . && docker run --rm -p 8082:8082 ms
 
 Erros seguem o formato `{code, message}`: `RESOURCE_NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405) e `UNEXPECTED_ERROR` (500).
 
+## Health check
+
+Só o endpoint `health` do Actuator é exposto, sem detalhes internos:
+
+```bash
+curl -s http://localhost:8082/actuator/health            # {"groups":["liveness","readiness"],"status":"UP"}
+curl -s http://localhost:8082/actuator/health/liveness   # {"status":"UP"}
+curl -s http://localhost:8082/actuator/health/readiness  # {"status":"UP"}
+```
+
+Não há indicadores de dependências externas porque o serviço ainda não tem nenhuma (os dados estão em memória). Os demais endpoints do Actuator devolvem 404.
+
 ## Estrutura
 
 ```
@@ -54,3 +66,4 @@ src/main/java/com/elciocestari/msmeiospagamento
 | `PaymentMethodTest` | Unitário | Invariantes do meio de pagamento (nome e tipo obrigatórios) |
 | `PaymentMethodServiceTest` | Unitário | Meios aceitos e ordem de exibição |
 | `PaymentMethodControllerTest` | Integração (`@SpringBootTest` + MockMvc) | 200 com a lista, rota inexistente, método não suportado |
+| `HealthEndpointTest` | Integração (`@SpringBootTest` + MockMvc) | Health, liveness e readiness `UP` sem detalhes; demais endpoints do Actuator não expostos |

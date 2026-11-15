@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Minimal stand-in for ms-produtos used by the BFF integration tests, so the BFF suite runs
@@ -22,6 +23,7 @@ public final class FakeMsProdutosServer {
     );
 
     private final HttpServer server;
+    private final AtomicInteger requests = new AtomicInteger();
 
     private FakeMsProdutosServer(HttpServer server) {
         this.server = server;
@@ -30,7 +32,9 @@ public final class FakeMsProdutosServer {
     public static FakeMsProdutosServer start() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+            FakeMsProdutosServer fake = new FakeMsProdutosServer(server);
             server.createContext("/products/", exchange -> {
+                fake.requests.incrementAndGet();
                 String slug = exchange.getRequestURI().getPath().substring("/products/".length());
                 int status;
                 String body;
@@ -52,7 +56,7 @@ public final class FakeMsProdutosServer {
                 }
             });
             server.start();
-            return new FakeMsProdutosServer(server);
+            return fake;
         } catch (IOException exception) {
             throw new UncheckedIOException(exception);
         }
@@ -60,6 +64,11 @@ public final class FakeMsProdutosServer {
 
     public String baseUrl() {
         return "http://localhost:" + server.getAddress().getPort();
+    }
+
+    /** Number of requests received so far. */
+    public int requests() {
+        return requests.get();
     }
 
     private static String product(String slug, String name, String description, String price) {

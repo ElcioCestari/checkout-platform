@@ -10,6 +10,7 @@ import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.Che
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.CheckoutResponse;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.PreCheckoutRequest;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.PreCheckoutResponse;
+import io.github.resilience4j.ratelimiter.annotation.RateLimiter;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -39,7 +40,12 @@ public class CheckoutController {
         )));
     }
 
+    /**
+     * Limited by the {@code checkout} rate limiter (configured in {@code application.yaml}). Requests over the
+     * limit are rejected with {@code RequestNotPermitted} before the use case runs.
+     */
     @PostMapping("/checkout")
+    @RateLimiter(name = "checkout")
     public CheckoutResponse checkout(@RequestBody CheckoutRequest request) {
         if (request == null || request.cartId() == null || request.paymentMethod() == null
                 || request.paymentMethod().name() == null) {

@@ -1,3 +1,11 @@
+# Health checks use the Actuator readiness probe of each app (curl ships with the eclipse-temurin JRE image).
+# "healthy" means the application itself is ready; it does not mean its downstream services are available.
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 40s
+
 services:
   ms-produtos:
     build: ../ms-produtos
@@ -7,6 +15,9 @@ services:
       - "${MS_PRODUTOS_PORT:-8081}:8081"
     environment:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health/readiness"]
     restart: unless-stopped
 
   ms-meios-pagamento:
@@ -17,12 +28,17 @@ services:
       - "${MS_MEIOS_PAGAMENTO_PORT:-8082}:8082"
     environment:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health/readiness"]
     restart: unless-stopped
 
   checkout-bff:
     build: ../bff-checkout
     image: checkout-bff:local
     container_name: checkout-bff
+    # Start order only (no service_healthy condition): the BFF tolerates the microservices being down
+    # (503 + circuit breaker), so waiting for them to be healthy would be an artificial coupling.
     depends_on:
       - ms-produtos
       - ms-meios-pagamento
@@ -32,4 +48,7 @@ services:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
       MS_PRODUTOS_URL: "http://ms-produtos:8081"
       MS_MEIOS_PAGAMENTO_URL: "http://ms-meios-pagamento:8082"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
     restart: unless-stopped

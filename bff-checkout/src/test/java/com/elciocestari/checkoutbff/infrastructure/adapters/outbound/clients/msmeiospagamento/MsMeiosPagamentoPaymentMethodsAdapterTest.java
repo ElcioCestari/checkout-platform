@@ -20,8 +20,17 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+/**
+ * HTTP mapping of the adapter. Created without Spring, so the circuit breaker annotation is inactive here;
+ * the circuit breaker is tested through the Spring proxy in {@code CircuitBreakerIntegrationTest}.
+ */
 class MsMeiosPagamentoPaymentMethodsAdapterTest {
     private static final String BASE_URL = "http://ms-meios-pagamento";
+    private static final String PAYMENT_METHODS_JSON = """
+            [{"name":"Cartão de Crédito","type":"CREDIT_CARD"},
+             {"name":"Cartão de Débito","type":"DEBIT_CARD"},
+             {"name":"Pix","type":"PIX"}]
+            """;
 
     private MockRestServiceServer server;
     private MsMeiosPagamentoPaymentMethodsAdapter adapter;
@@ -37,11 +46,7 @@ class MsMeiosPagamentoPaymentMethodsAdapterTest {
     void mapsPaymentMethodsReturnedByMsMeiosPagamento() {
         server.expect(requestTo(BASE_URL + "/payment-methods"))
                 .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("""
-                        [{"name":"Cartão de Crédito","type":"CREDIT_CARD"},
-                         {"name":"Cartão de Débito","type":"DEBIT_CARD"},
-                         {"name":"Pix","type":"PIX"}]
-                        """, MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(PAYMENT_METHODS_JSON, MediaType.APPLICATION_JSON));
 
         List<PaymentMethod> paymentMethods = adapter.findAvailable();
 

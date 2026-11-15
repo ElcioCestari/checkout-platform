@@ -20,8 +20,15 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+/**
+ * HTTP mapping of the adapter. Created without Spring, so the circuit breaker annotation is inactive here;
+ * the circuit breaker is tested through the Spring proxy in {@code CircuitBreakerIntegrationTest}.
+ */
 class MsProdutosProductCatalogAdapterTest {
     private static final String BASE_URL = "http://ms-produtos";
+    private static final String PREMIUM_JSON = """
+            {"slug":"premium","name":"Plano Premium","description":"Assinatura mensal com catálogo completo","price":39.90,"currency":"BRL"}
+            """;
 
     private MockRestServiceServer server;
     private MsProdutosProductCatalogAdapter adapter;
@@ -37,9 +44,7 @@ class MsProdutosProductCatalogAdapterTest {
     void mapsProductReturnedByMsProdutos() {
         server.expect(requestTo(BASE_URL + "/products/premium"))
                 .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("""
-                        {"slug":"premium","name":"Plano Premium","description":"Assinatura mensal com catálogo completo","price":39.90,"currency":"BRL"}
-                        """, MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(PREMIUM_JSON, MediaType.APPLICATION_JSON));
 
         Product product = adapter.findBySlug("premium").orElseThrow();
 

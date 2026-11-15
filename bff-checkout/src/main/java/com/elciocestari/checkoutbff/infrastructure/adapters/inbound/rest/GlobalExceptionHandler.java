@@ -11,6 +11,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.ProductCatalogUnavailableE
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
 import com.elciocestari.checkoutbff.domain.models.FrontendError;
 import com.elciocestari.checkoutbff.infrastructure.adapters.inbound.rest.dto.ErrorResponse;
+import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -104,6 +105,15 @@ public class GlobalExceptionHandler {
                 HttpStatus.SERVICE_UNAVAILABLE, BLOCK, "PAYMENT_METHODS_UNAVAILABLE", null,
                 "P-1012", "Meios de pagamento indisponíveis",
                 "Não foi possível carregar os meios de pagamento agora. Tente novamente em instantes.",
+                button("Tentar novamente", "RETRY"), null
+        );
+    }
+
+    @ExceptionHandler(RequestNotPermitted.class)
+    public ResponseEntity<ErrorResponse> handleRateLimitExceeded(RequestNotPermitted exception) {
+        return error(
+                HttpStatus.TOO_MANY_REQUESTS, BLOCK, "TOO_MANY_REQUESTS", null,
+                "P-1013", "Muitas tentativas", "Você fez muitas tentativas em pouco tempo. Aguarde e tente novamente.",
                 button("Tentar novamente", "RETRY"), null
         );
     }

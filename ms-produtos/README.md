@@ -42,6 +42,18 @@ Outros erros seguem o mesmo formato `{code, message}`: `RESOURCE_NOT_FOUND` (404
 | `premium` | Plano Premium | 39,90 BRL |
 | `familia` | Plano Família | 59,90 BRL |
 
+## Health check
+
+Só o endpoint `health` do Actuator é exposto, sem detalhes internos:
+
+```bash
+curl -s http://localhost:8081/actuator/health            # {"groups":["liveness","readiness"],"status":"UP"}
+curl -s http://localhost:8081/actuator/health/liveness   # {"status":"UP"}
+curl -s http://localhost:8081/actuator/health/readiness  # {"status":"UP"}
+```
+
+Não há indicadores de dependências externas porque o serviço ainda não tem nenhuma (os dados estão em memória). Os demais endpoints do Actuator devolvem 404.
+
 ## Estrutura
 
 ```
@@ -62,3 +74,4 @@ src/main/java/com/elciocestari/msprodutos
 |---|---|---|
 | `ProductServiceTest` | Unitário | Produto encontrado e inexistente |
 | `ProductControllerTest` | Integração (`@SpringBootTest` + MockMvc) | 200 por slug, todos os planos, 404 de produto, rota inexistente, método não suportado |
+| `HealthEndpointTest` | Integração (`@SpringBootTest` + MockMvc) | Health, liveness e readiness `UP` sem detalhes; demais endpoints do Actuator não expostos |

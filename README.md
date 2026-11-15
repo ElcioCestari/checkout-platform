@@ -35,6 +35,25 @@ O caso de uso de pré-checkout não conhece HTTP nem os dados internos dos micro
 
 O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os meios oferecidos em cada carrinho e validar, no checkout, se o meio escolhido foi oferecido naquele carrinho continua sendo regra do BFF. O gateway de pagamento continua simulado dentro do BFF.
 
+## Resiliência
+
+| Mecanismo | Onde | Resumo |
+|---|---|---|
+| Health checks (Actuator) | As três aplicações | Só `health` é exposto: `/actuator/health`, `/actuator/health/liveness` e `/actuator/health/readiness`, sem detalhes internos |
+| Circuit breaker (Resilience4j) | BFF, nas chamadas ao `ms-produtos` e ao `ms-meios-pagamento` | Um circuito por integração, com limites próprios. Aberto, falha na hora com o mesmo 503 de indisponibilidade, sem chamar o serviço. O 404 de produto não abre o circuito |
+| Rate limiting (Resilience4j) | BFF, só em `POST /operations/checkout` | `@RateLimiter` com 10 requisições por minuto (configurável), somando todos os clientes. Excedente recebe `429 TOO_MANY_REQUESTS` no contrato de erro, sem executar o checkout |
+
+```bash
+curl -s http://localhost:8080/actuator/health/readiness   # BFF
+curl -s http://localhost:8081/actuator/health/readiness   # ms-produtos
+curl -s http://localhost:8082/actuator/health/readiness   # ms-meios-pagamento
+# {"status":"UP"}
+```
+
+A liveness e a readiness do BFF **não** dependem dos microsserviços: com eles fora do ar, o BFF continua `UP` e o pré-checkout responde 503. Assim o BFF não é reiniciado nem tirado do tráfego à toa, e o checkout de carrinhos já criados continua funcionando.
+
+Limitações: o rate limit é **global**, não por cliente (um cliente abusivo consome o limite de todos); fica em memória e é **local a cada instância** (com várias réplicas, cada uma conta separadamente); e não substitui a proteção contra pagamento duplicado. Configuração, exemplos de resposta e detalhes no [README do BFF](bff-checkout/README.md#resiliência).
+
 ## Estrutura do repositório
 
 ```
@@ -67,7 +86,7 @@ O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os
 | Local | Java 21 ou superior. O Maven vem pelo wrapper `./mvnw` de cada aplicação |
 | Docker | Docker e Docker Compose. Não precisa de Java na máquina |
 
-Stack: Java 21 · Spring Boot 4.1 (Web MVC) · JUnit 5 · Mockito · Docker.
+Stack: Java 21 · Spring Boot 4.1 (Web MVC, Actuator) · Resilience4j (BFF) · JUnit 5 · Mockito · Docker.
 
 ## Executando cada aplicação individualmente
 
@@ -153,6 +172,8 @@ docker compose -f infrastructure/docker-compose.yml logs -f
 docker compose -f infrastructure/docker-compose.yml down
 ```
 
+Cada container tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`. Um container `healthy` indica que **a própria aplicação** está pronta, não que as dependências dela estejam no ar. Por isso o BFF só espera os microsserviços **iniciarem** (`depends_on` sem `service_healthy`): ele trata a ausência deles com 503 e circuit breaker, e esperar o `healthy` criaria um acoplamento artificial.
+
 No compose, o BFF fala com os microsserviços pela rede interna, usando o nome do serviço: `MS_PRODUTOS_URL=http://ms-produtos:8081` e `MS_MEIOS_PAGAMENTO_URL=http://ms-meios-pagamento:8082`. As portas publicadas são 8080 (BFF), 8081 (ms-produtos) e 8082 (ms-meios-pagamento). Se estiverem em uso, troque com `APP_PORT`, `MS_PRODUTOS_PORT` e `MS_MEIOS_PAGAMENTO_PORT`:
 
 ```bash
@@ -178,4 +199,5 @@ Detalhes de API, contrato de erro, regras de negócio e coleções `.http` estã
 
 - PostgreSQL nos microsserviços, implementando `ProductRepository` e `PaymentMethodRepository`.
 - Redis como cache do catálogo e Kafka para o evento de pagamento aprovado.
-- Actuator e healthcheck no compose, além de retry e circuit breaker no cliente HTTP do BFF.
+- Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.
+- Métricas e painéis dos circuit breakers e do rate limit.

@@ -22,6 +22,7 @@ Os produtos vêm do microsserviço [`ms-produtos`](../ms-produtos) e os meios de
 - [Arquitetura](#arquitetura)
 - [Segurança de dados de cartão](#segurança-de-dados-de-cartão)
 - [Observabilidade](#observabilidade)
+- [Resiliência](#resiliência)
 - [Decisões e limitações](#decisões-e-limitações)
 
 ---
@@ -33,7 +34,7 @@ Os produtos vêm do microsserviço [`ms-produtos`](../ms-produtos) e os meios de
 | Local | Java 21 ou superior (o Maven vem pelo wrapper `./mvnw`) |
 | Docker | Docker e Docker Compose. Não precisa de Java na máquina |
 
-Stack: Java 21 · Spring Boot 4 (Web MVC) · JUnit 5 · Mockito · Docker.
+Stack: Java 21 · Spring Boot 4 (Web MVC, Actuator) · Resilience4j · JUnit 5 · Mockito · Docker.
 
 ---
 
@@ -63,6 +64,8 @@ MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:90
 | `MS_MEIOS_PAGAMENTO_URL` | `http://localhost:8082` | URL base do `ms-meios-pagamento` |
 | `MS_MEIOS_PAGAMENTO_CONNECT_TIMEOUT` | `2s` | Timeout de conexão |
 | `MS_MEIOS_PAGAMENTO_READ_TIMEOUT` | `3s` | Timeout de leitura |
+
+Circuit breaker e rate limit têm variáveis próprias, descritas em [Resiliência](#resiliência).
 
 ### Com Docker Compose
 
@@ -99,6 +102,9 @@ Sobre a imagem:
 | `PreCheckoutServiceTest` | Unitário (Mockito) | Criação do carrinho com os meios oferecidos, produto inexistente, meios indisponíveis ou vazios sem criar carrinho |
 | `CheckoutServiceTest` | Unitário (Mockito) | Aprovação, recusa com liberação do carrinho, meio indisponível, pagamento duplicado, validações de cartão e envio apenas de dados sanitizados ao gateway |
 | `CheckoutBffApplicationTests` | Integração (`@SpringBootTest` + MockMvc) | Contratos HTTP de sucesso (crédito, débito e Pix), recusa, duplicidade, meio não oferecido, produto inexistente, catálogo e meios de pagamento indisponíveis, checkout usando os meios do carrinho com o `ms-meios-pagamento` fora do ar e erros de protocolo. Usa versões falsas dos microsserviços (`FakeMsProdutosServer` e `FakeMsMeiosPagamentoServer`, `HttpServer` do JDK), então não precisa dos serviços reais rodando |
+| `CircuitBreakerIntegrationTest` | Integração (proxy real do `@CircuitBreaker`) | Chamadas normais mantêm o circuito fechado, falhas abrem o circuito, circuito aberto devolve 503 no contrato de erro sem chamar o serviço, 404 não abre o circuito, circuitos independentes, recuperação em HALF_OPEN (fecha se o serviço voltou, reabre se falhar). Usa espera de 500ms para não deixar o teste lento |
+| `RateLimitIntegrationTest` | Integração (proxy real do `@RateLimiter`) | Requisições dentro do limite, 429 no contrato de erro, requisição bloqueada não processa o checkout, outros endpoints não afetados. Cada teste sobe um contexto novo, porque o limite é compartilhado |
+| `HealthEndpointTest` | Integração | Health, liveness e readiness `UP` mesmo com os microsserviços fora do ar, sem detalhes, demais endpoints do Actuator não expostos |
 
 ### Chamadas manuais com arquivos `.http`
 
@@ -304,8 +310,9 @@ No **Pix**, `payment.lastDigits` traz o código Pix simulado (ex.: `PIX-3F9A1C2B
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | BLOCK | P-1008 | `Content-Type` diferente de `application/json` |
 | `METHOD_NOT_ALLOWED` | 405 | BLOCK | P-1009 | Método HTTP não suportado na rota |
 | `RESOURCE_NOT_FOUND` | 404 | BLOCK | P-1010 | Rota inexistente |
-| `PRODUCT_CATALOG_UNAVAILABLE` | 503 | BLOCK | P-1011 | `ms-produtos` fora do ar, com timeout, respondendo 5xx ou payload vazio |
-| `PAYMENT_METHODS_UNAVAILABLE` | 503 | BLOCK | P-1012 | `ms-meios-pagamento` fora do ar, com timeout, respondendo erro ou payload vazio |
+| `PRODUCT_CATALOG_UNAVAILABLE` | 503 | BLOCK | P-1011 | `ms-produtos` fora do ar, com timeout, respondendo 5xx, payload vazio ou circuito aberto |
+| `PAYMENT_METHODS_UNAVAILABLE` | 503 | BLOCK | P-1012 | `ms-meios-pagamento` fora do ar, com timeout, respondendo erro, payload vazio ou circuito aberto |
+| `TOO_MANY_REQUESTS` | 429 | BLOCK | P-1013 | Limite de requisições do checkout excedido |
 | `UNEXPECTED_ERROR` | 500 | BLOCK | P-1999 | Falha inesperada (o detalhe vai só para o log) |
 
 ---
@@ -399,10 +406,136 @@ O controller converte o Request DTO em Command e o Result em Response DTO. `doma
 
 ---
 
+## Resiliência
+
+### Health checks (Spring Boot Actuator)
+
+Só o endpoint `health` é exposto. Os demais (`env`, `beans`, `info`, ...) devolvem `404 RESOURCE_NOT_FOUND`.
+
+| Endpoint | Uso |
+|---|---|
+| `GET /actuator/health` | Estado geral |
+| `GET /actuator/health/liveness` | O processo está vivo? (reiniciar se `DOWN`) |
+| `GET /actuator/health/readiness` | Pode receber tráfego? |
+
+```bash
+curl -s http://localhost:8080/actuator/health
+# {"groups":["liveness","readiness"],"status":"UP"}
+curl -s http://localhost:8080/actuator/health/readiness
+# {"status":"UP"}
+```
+
+- `show-details` e `show-components` estão em `never`: a resposta traz só o `status`, sem nomes de componentes, versões ou detalhes de infraestrutura.
+- **Liveness não depende de nenhum serviço externo.** Se dependesse, uma queda do `ms-produtos` faria o orquestrador reiniciar o BFF sem motivo.
+- **Readiness também não inclui os microsserviços.** O checkout de carrinhos já criados não precisa deles (os meios ficam no carrinho e o gateway é local), e o carrinho vive em memória nesta instância: tirar o BFF do tráfego por causa de um microsserviço bloquearia pagamentos que funcionariam. A falha de dependência é tratada por requisição, com 503 e circuit breaker.
+- Não há indicadores para banco, cache ou broker porque essas dependências ainda não existem.
+
+### Circuit breaker (Resilience4j)
+
+Cada integração HTTP tem o seu próprio circuit breaker, aplicado com a anotação `@CircuitBreaker` no método do adapter (starter `resilience4j-spring-boot4` + AOP). Os casos de uso não sabem que ele existe:
+
+```java
+@CircuitBreaker(name = "ms-meios-pagamento", fallbackMethod = "circuitOpen")
+public List<PaymentMethod> findAvailable() { /* chamada HTTP */ }
+
+// só é chamado com o circuito aberto: não devolve dados, só traduz para a exceção que já existe
+private List<PaymentMethod> circuitOpen(CallNotPermittedException exception) {
+    throw new PaymentMethodsUnavailableException(exception);
+}
+```
+
+A configuração de cada circuito fica em `resilience4j.circuitbreaker.instances.<nome>` no `application.yaml`.
+
+- **CLOSED**: as chamadas passam normalmente e o resultado entra na janela de monitoramento.
+- **OPEN**: quando a taxa de falhas atinge o limite, o circuito abre. As chamadas falham na hora, **sem chegar ao microsserviço**, e viram o mesmo erro de indisponibilidade de sempre (`503 PRODUCT_CATALOG_UNAVAILABLE` ou `503 PAYMENT_METHODS_UNAVAILABLE`).
+- **HALF_OPEN**: depois do tempo de espera, algumas chamadas de teste são liberadas. Se derem certo, o circuito fecha; se falharem, abre de novo.
+
+O que conta como falha: erro de conexão, timeout, 5xx e payload vazio. No `ms-meios-pagamento`, também 4xx. **O 404 do `ms-produtos` (produto inexistente) é uma resposta válida e não abre o circuito**, então continua devolvendo `404 PRODUCT_NOT_FOUND`.
+
+O `fallbackMethod` recebe só `CallNotPermittedException` (circuito aberto) e não inventa dados: sem catálogo ou sem meios de pagamento, o pré-checkout falha com 503 em vez de montar um carrinho que pode não refletir a realidade. As demais falhas seguem o caminho normal. Com o circuito aberto, o log de erro do BFF mostra a causa `CallNotPermittedException: CircuitBreaker 'ms-meios-pagamento' is OPEN`.
+
+Configuração (cada integração tem as suas variáveis; troque `MS_PRODUTOS` por `MS_MEIOS_PAGAMENTO` para a outra):
+
+| Variável | Padrão | Significado |
+|---|---|---|
+| `MS_PRODUTOS_CB_FAILURE_RATE_THRESHOLD` | `50` | % de falhas que abre o circuito |
+| `MS_PRODUTOS_CB_SLIDING_WINDOW_SIZE` | `10` | Quantas chamadas recentes são avaliadas |
+| `MS_PRODUTOS_CB_MINIMUM_NUMBER_OF_CALLS` | `5` | Chamadas mínimas antes de avaliar a taxa |
+| `MS_PRODUTOS_CB_WAIT_DURATION_IN_OPEN_STATE` | `10s` | Tempo em OPEN antes de ir para HALF_OPEN |
+| `MS_PRODUTOS_CB_PERMITTED_CALLS_IN_HALF_OPEN_STATE` | `2` | Chamadas de teste em HALF_OPEN |
+
+Os timeouts HTTP (conexão `2s`, leitura `3s`) foram mantidos e continuam configuráveis (`*_CONNECT_TIMEOUT`, `*_READ_TIMEOUT`). Eles definem quanto uma chamada lenta pode esperar; o circuit breaker evita que essa espera se repita enquanto o serviço estiver fora.
+
+Exemplo com o `ms-meios-pagamento` fora do ar (antes e depois de o circuito abrir, a resposta é a mesma; com ele aberto, ela vem na hora):
+
+```http
+POST /operations/pre-checkout
+{"products":[{"slug":"premium"}]}
+
+HTTP/1.1 503
+{
+  "displayType": "BLOCK",
+  "errorCode": "PAYMENT_METHODS_UNAVAILABLE",
+  "cartId": null,
+  "frontendError": {
+    "code": "P-1012",
+    "title": "Meios de pagamento indisponíveis",
+    "description": "Não foi possível carregar os meios de pagamento agora. Tente novamente em instantes.",
+    "primaryButton": { "label": "Tentar novamente", "url": "RETRY" },
+    "secondaryButton": null
+  }
+}
+```
+
+### Rate limiting do checkout
+
+`POST /operations/checkout` aceita no máximo **10 requisições por minuto** nesta instância, somando todos os clientes. O limite usa a anotação `@RateLimiter` do Resilience4j, a mesma biblioteca do circuit breaker:
+
+```java
+@PostMapping("/checkout")
+@RateLimiter(name = "checkout")
+public CheckoutResponse checkout(@RequestBody CheckoutRequest request) { ... }
+```
+
+A requisição excedente recebe `RequestNotPermitted` antes de o método rodar: ela não consulta o carrinho e não chega ao gateway. O `GlobalExceptionHandler` converte essa exceção no contrato de erro. Os demais endpoints (pré-checkout, Actuator) não têm limite.
+
+| Variável | Padrão | Significado |
+|---|---|---|
+| `RATE_LIMIT_CHECKOUT_LIMIT` | `10` | Requisições permitidas por período (`limit-for-period`) |
+| `RATE_LIMIT_CHECKOUT_WINDOW` | `1m` | Período em que as permissões são renovadas (`limit-refresh-period`: `30s`, `1m`, `1h`, ...) |
+
+`timeout-duration` é `0s`: sem permissão disponível, a requisição é recusada na hora em vez de ficar esperando.
+
+```http
+POST /operations/checkout   (11ª requisição no mesmo minuto)
+
+HTTP/1.1 429
+{
+  "displayType": "BLOCK",
+  "errorCode": "TOO_MANY_REQUESTS",
+  "cartId": null,
+  "frontendError": {
+    "code": "P-1013",
+    "title": "Muitas tentativas",
+    "description": "Você fez muitas tentativas em pouco tempo. Aguarde e tente novamente.",
+    "primaryButton": { "label": "Tentar novamente", "url": "RETRY" },
+    "secondaryButton": null
+  }
+}
+```
+
+**Limitações:**
+- O limite é **global, não por cliente**. Um único cliente pode consumir todas as permissões e bloquear os demais. Para proteger contra um cliente específico, seria preciso um limite por chave (IP ou usuário), por exemplo com Bucket4j.
+- Não há cabeçalho `Retry-After`: a exceção do Resilience4j não informa quanto falta para renovar as permissões. O botão `RETRY` cobre o caso no frontend.
+- O limitador fica **em memória e é local a cada instância**. Com várias réplicas, o limite efetivo vira `limite × réplicas`.
+- **Rate limit não é idempotência.** Ele limita volume; a proteção contra pagamento duplicado continua sendo a transição atômica do carrinho (`DUPLICATE_PAYMENT`).
+
+---
+
 ## Decisões e limitações
 
 - **Armazenamento em memória**: carrinhos e status de pagamento se perdem ao reiniciar. Não há expiração de carrinho.
-- **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient`. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry nem circuit breaker nesta etapa.
+- **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient` e circuit breaker. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry automático.
 - **Meios de pagamento via HTTP**: `MsMeiosPagamentoPaymentMethodsAdapter` implementa `PaymentMethodsPort` com `RestClient`. Qualquer falha vira `PAYMENT_METHODS_UNAVAILABLE` (503). O contrato traz `name` e `type`; o `type` é traduzido para o `PaymentMethodType` do BFF, que decide se o meio exige cartão. O frontend continua recebendo só o `name`.
 - **Gateway simulado**: o gateway de pagamento ainda é um mock em `adapters/outbound/clients`.
 - **Evento de pagamento aprovado**: publicado de forma assíncrona como evento da aplicação (Spring) e consumido por um listener que só faz log. É o ponto de extensão para um broker (RabbitMQ/Kafka).
@@ -414,4 +547,4 @@ O controller converte o Request DTO em Command e o Result em Response DTO. `doma
 - Persistir carrinhos em PostgreSQL ou MongoDB, implementando `CartRepositoryPort`.
 - Usar Redis como cache do catálogo, com um decorator de `ProductCatalogPort`.
 - Publicar o evento de pagamento aprovado em RabbitMQ ou Kafka, implementando `EventPublisherPort`.
-- Adicionar Spring Boot Actuator para healthcheck no Docker Compose.
+- Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.

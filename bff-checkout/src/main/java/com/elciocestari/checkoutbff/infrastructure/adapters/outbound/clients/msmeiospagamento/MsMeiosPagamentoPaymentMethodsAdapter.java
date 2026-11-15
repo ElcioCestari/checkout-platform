@@ -4,6 +4,8 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodsUnavailableE
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -15,10 +17,12 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * Outbound adapter that fetches the accepted payment methods from ms-meios-pagamento over HTTP.
+ * Outbound adapter that fetches the accepted payment methods from ms-meios-pagamento over HTTP,
+ * protected by the {@code ms-meios-pagamento} circuit breaker (configured in {@code application.yaml}).
  * <p>
- * Any failure (connection, timeout, 4xx/5xx, empty body) means the payment methods are unavailable.
- * Methods whose type the BFF does not know how to process are not offered and are only logged.
+ * Any failure (connection, timeout, 4xx/5xx, empty body) means the payment methods are unavailable and
+ * counts as a failure for the circuit breaker. Methods whose type the BFF does not know how to process
+ * are not offered and are only logged.
  */
 public class MsMeiosPagamentoPaymentMethodsAdapter implements PaymentMethodsPort {
     private static final Logger log = LoggerFactory.getLogger(MsMeiosPagamentoPaymentMethodsAdapter.class);
@@ -33,6 +37,7 @@ public class MsMeiosPagamentoPaymentMethodsAdapter implements PaymentMethodsPort
     }
 
     @Override
+    @CircuitBreaker(name = "ms-meios-pagamento", fallbackMethod = "circuitOpen")
     public List<PaymentMethod> findAvailable() {
         List<MsMeiosPagamentoPaymentMethodResponse> response;
         try {
@@ -54,6 +59,14 @@ public class MsMeiosPagamentoPaymentMethodsAdapter implements PaymentMethodsPort
                 .map(MsMeiosPagamentoPaymentMethodsAdapter::toDomain)
                 .flatMap(Optional::stream)
                 .toList();
+    }
+
+    /**
+     * Called only while the circuit is OPEN (the call did not reach ms-meios-pagamento). Returns no data:
+     * it just reports the payment methods as unavailable, like any other failure.
+     */
+    private List<PaymentMethod> circuitOpen(CallNotPermittedException exception) {
+        throw new PaymentMethodsUnavailableException(exception);
     }
 
     private static Optional<PaymentMethod> toDomain(MsMeiosPagamentoPaymentMethodResponse response) {

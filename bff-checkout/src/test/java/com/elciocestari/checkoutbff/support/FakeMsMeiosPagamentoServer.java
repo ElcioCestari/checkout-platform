@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Minimal stand-in for ms-meios-pagamento used by the BFF integration tests, so the BFF suite runs
@@ -20,6 +21,7 @@ public final class FakeMsMeiosPagamentoServer {
             """;
 
     private final HttpServer server;
+    private final AtomicInteger requests = new AtomicInteger();
     private volatile boolean unavailable;
 
     private FakeMsMeiosPagamentoServer(HttpServer server) {
@@ -31,6 +33,7 @@ public final class FakeMsMeiosPagamentoServer {
             HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
             FakeMsMeiosPagamentoServer fake = new FakeMsMeiosPagamentoServer(httpServer);
             httpServer.createContext("/payment-methods", exchange -> {
+                fake.requests.incrementAndGet();
                 int status;
                 String body;
                 if (fake.unavailable) {
@@ -60,5 +63,10 @@ public final class FakeMsMeiosPagamentoServer {
 
     public void unavailable(boolean unavailable) {
         this.unavailable = unavailable;
+    }
+
+    /** Number of requests received so far. */
+    public int requests() {
+        return requests.get();
     }
 }

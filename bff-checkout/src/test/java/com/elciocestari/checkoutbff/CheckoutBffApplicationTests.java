@@ -20,7 +20,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest
+// Rate limit raised: this suite exercises many checkouts from the same client; the limit has its own test.
+@SpringBootTest(properties = "resilience4j.ratelimiter.instances.checkout.limit-for-period=1000")
 @AutoConfigureMockMvc
 class CheckoutBffApplicationTests {
     private static final FakeMsProdutosServer MS_PRODUTOS = FakeMsProdutosServer.start();
