@@ -14,7 +14,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedExcepti
 import com.elciocestari.checkoutbff.domain.models.*;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,18 +29,18 @@ public class CheckoutService implements CheckoutUseCase {
     private static final Pattern EXPIRY = Pattern.compile("(0[1-9]|1[0-2])/(\\d{2}|\\d{4})");
 
     private final CartRepositoryPort cartRepository;
-    private final PaymentGatewayPort paymentGateway;
+    private final PaymentProcessorPort paymentProcessor;
     private final EventPublisherPort eventPublisher;
     private final Clock clock;
 
     public CheckoutService(
             CartRepositoryPort cartRepository,
-            PaymentGatewayPort paymentGateway,
+            PaymentProcessorPort paymentProcessor,
             EventPublisherPort eventPublisher,
             Clock clock
     ) {
         this.cartRepository = cartRepository;
-        this.paymentGateway = paymentGateway;
+        this.paymentProcessor = paymentProcessor;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
@@ -76,7 +76,7 @@ public class CheckoutService implements CheckoutUseCase {
             String currency = cart.products().getFirst().currency();
             PaymentResult result;
             try {
-                result = paymentGateway.processPayment(new PaymentOrder(cartId, paymentMethod, amount, currency, card));
+                result = paymentProcessor.processPayment(new PaymentOrder(cartId, paymentMethod, amount, currency, card));
             } catch (PaymentNotConfirmedException exception) {
                 outcomeUnknown = true;
                 throw exception;

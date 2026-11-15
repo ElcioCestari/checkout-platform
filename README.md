@@ -39,7 +39,7 @@ O BFF acessa cada microsserviço por uma porta de saída, implementada por um ad
 |---|---|---|
 | `ProductCatalogPort` | `MsProdutosProductCatalogAdapter` | `ms-produtos` |
 | `PaymentMethodsPort` | `MsMeiosPagamentoPaymentMethodsAdapter` | `ms-meios-pagamento` |
-| `PaymentGatewayPort` | `MsPaymentPaymentGatewayAdapter` | `ms-payment` |
+| `PaymentProcessorPort` | `MsPaymentPaymentProcessorAdapter` | `ms-payment` |
 
 O caso de uso de pré-checkout não conhece HTTP nem os dados internos dos microsserviços.
 

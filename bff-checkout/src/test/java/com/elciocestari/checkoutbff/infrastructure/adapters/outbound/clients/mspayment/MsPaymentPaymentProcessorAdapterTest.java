@@ -38,20 +38,20 @@ import org.springframework.web.client.RestClient;
  * HTTP mapping of the adapter and how each failure is classified. Created without Spring, so the circuit breaker
  * annotation is inactive here.
  */
-class MsPaymentPaymentGatewayAdapterTest {
+class MsPaymentPaymentProcessorAdapterTest {
     private static final String BASE_URL = "http://ms-payment";
     private static final UUID CART_ID = UUID.fromString("3f2a1b4c-0000-4000-8000-000000000001");
     private static final PaymentMethod CREDIT_CARD = new PaymentMethod("Cartão de Crédito", PaymentMethodType.CREDIT_CARD);
     private static final PaymentMethod PIX = new PaymentMethod("Pix", PaymentMethodType.PIX);
 
     private MockRestServiceServer server;
-    private MsPaymentPaymentGatewayAdapter adapter;
+    private MsPaymentPaymentProcessorAdapter adapter;
 
     @BeforeEach
     void setUp() {
         RestClient.Builder builder = RestClient.builder().baseUrl(BASE_URL);
         server = MockRestServiceServer.bindTo(builder).build();
-        adapter = new MsPaymentPaymentGatewayAdapter(builder.build());
+        adapter = new MsPaymentPaymentProcessorAdapter(builder.build());
     }
 
     @Test

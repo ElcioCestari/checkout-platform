@@ -6,7 +6,7 @@ import com.elciocestari.checkoutbff.application.ports.inbound.CheckoutUseCase;
 import com.elciocestari.checkoutbff.application.ports.inbound.PreCheckoutUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.ProductCatalogPort;
 import java.time.Clock;
@@ -32,11 +32,11 @@ public class UseCaseConfiguration {
     @Bean
     CheckoutUseCase checkoutUseCase(
             CartRepositoryPort cartRepository,
-            PaymentGatewayPort paymentGateway,
+            PaymentProcessorPort paymentProcessor,
             EventPublisherPort eventPublisher,
             Clock clock
     ) {
-        return new CheckoutService(cartRepository, paymentGateway, eventPublisher, clock);
+        return new CheckoutService(cartRepository, paymentProcessor, eventPublisher, clock);
     }
 
     @Bean

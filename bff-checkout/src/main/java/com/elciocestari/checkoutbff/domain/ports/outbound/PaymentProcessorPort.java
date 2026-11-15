@@ -5,7 +5,11 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableE
 import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 
-public interface PaymentGatewayPort {
+/**
+ * Processes the payment of a cart. Implemented by the ms-payment HTTP client; the payment gateway itself (simulated)
+ * is an internal detail of ms-payment.
+ */
+public interface PaymentProcessorPort {
     /**
      * Charges the order. A declined payment is a normal result ({@code approved == false}), not an exception.
      *

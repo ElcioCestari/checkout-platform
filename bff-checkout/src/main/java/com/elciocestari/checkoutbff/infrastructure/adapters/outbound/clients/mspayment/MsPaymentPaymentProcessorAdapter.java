@@ -4,7 +4,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedExcepti
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import java.net.ConnectException;
@@ -29,10 +29,10 @@ import org.springframework.web.client.RestClientException;
  *   after sending, 5xx, empty or unknown answer). The cart must stay PROCESSING to avoid a second charge.</li>
  * </ul>
  */
-public class MsPaymentPaymentGatewayAdapter implements PaymentGatewayPort {
+public class MsPaymentPaymentProcessorAdapter implements PaymentProcessorPort {
     private final RestClient restClient;
 
-    public MsPaymentPaymentGatewayAdapter(RestClient restClient) {
+    public MsPaymentPaymentProcessorAdapter(RestClient restClient) {
         this.restClient = restClient;
     }
 

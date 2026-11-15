@@ -28,7 +28,7 @@ import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -48,7 +48,7 @@ class CheckoutServiceTest {
     @Mock
     private CartRepositoryPort cartRepository;
     @Mock
-    private PaymentGatewayPort paymentGateway;
+    private PaymentProcessorPort paymentProcessor;
     @Mock
     private EventPublisherPort eventPublisher;
 
@@ -74,7 +74,7 @@ class CheckoutServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new CheckoutService(cartRepository, paymentGateway, eventPublisher, clock);
+        service = new CheckoutService(cartRepository, paymentProcessor, eventPublisher, clock);
         cartId = UUID.randomUUID();
         Product product = new Product("premium", "Plano Premium", "Plano", new BigDecimal("39.90"), "BRL");
         cart = new Cart(cartId, List.of(product), List.of(creditCard, pix),
@@ -85,7 +85,7 @@ class CheckoutServiceTest {
     @Test
     void approvesPaymentAndPublishesEvent() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(order(creditCard, sanitized("1234"))))
+        when(paymentProcessor.processPayment(order(creditCard, sanitized("1234"))))
                 .thenReturn(new PaymentResult(true, "1234", PROCESSED_AT));
 
         var result = service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", card("4111 1111 1111 1234")));
@@ -105,7 +105,7 @@ class CheckoutServiceTest {
     @Test
     void releasesCartForRetryWhenPaymentIsDeclined() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(order(creditCard, sanitized("0002"))))
+        when(paymentProcessor.processPayment(order(creditCard, sanitized("0002"))))
                 .thenReturn(new PaymentResult(false, null, PROCESSED_AT));
 
         assertThrows(
@@ -130,7 +130,7 @@ class CheckoutServiceTest {
     @Test
     void acceptsPaymentMethodNameIgnoringCaseAndSurroundingSpaces() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(order(pix, null)))
+        when(paymentProcessor.processPayment(order(pix, null)))
                 .thenReturn(new PaymentResult(true, "PIX-ABC12345", PROCESSED_AT));
 
         var result = service.execute(new CheckoutCommand(cartId, "  pix ", null));
@@ -192,14 +192,14 @@ class CheckoutServiceTest {
     }
 
     @Test
-    void sendsOnlySanitizedCardDataToGateway() {
+    void sendsOnlySanitizedCardDataToPaymentProcessor() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(any()))
+        when(paymentProcessor.processPayment(any()))
                 .thenReturn(new PaymentResult(true, "1111", PROCESSED_AT));
 
         service.execute(new CheckoutCommand(cartId, "Cartão de Crédito", card("4111111111111111")));
 
-        verify(paymentGateway).processPayment(order(creditCard, sanitized("1111")));
+        verify(paymentProcessor).processPayment(order(creditCard, sanitized("1111")));
         assertFalse(sanitized("1111").toString().contains("4111111111111111"));
         assertFalse(card("4111111111111111").toString().contains("4111111111111111"));
     }
@@ -207,7 +207,7 @@ class CheckoutServiceTest {
     @Test
     void releasesCartWhenPaymentServiceCertainlyDidNotProcessThePayment() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(any()))
+        when(paymentProcessor.processPayment(any()))
                 .thenThrow(new PaymentServiceUnavailableException(cartId, new RuntimeException("connection refused")));
 
         assertThrows(
@@ -222,7 +222,7 @@ class CheckoutServiceTest {
     @Test
     void keepsCartInProcessingWhenPaymentOutcomeIsUnknown() {
         when(cartRepository.claimPayment(cartId)).thenReturn(true);
-        when(paymentGateway.processPayment(any()))
+        when(paymentProcessor.processPayment(any()))
                 .thenThrow(new PaymentNotConfirmedException(cartId, new RuntimeException("read timed out")));
 
         assertThrows(

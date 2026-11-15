@@ -115,7 +115,7 @@ Sobre a imagem:
 | `MsProdutosProductCatalogAdapterTest` | Unitário (`MockRestServiceServer`) | Mapeamento do DTO do `ms-produtos`, 404 → produto inexistente, 5xx/falha de conexão/payload vazio → catálogo indisponível |
 | `MsMeiosPagamentoPaymentMethodsAdapterTest` | Unitário (`MockRestServiceServer`) | Mapeamento do DTO do `ms-meios-pagamento`, tipo desconhecido ignorado, lista vazia, 4xx/5xx/falha de conexão/payload vazio → meios indisponíveis |
 | `PreCheckoutServiceTest` | Unitário (Mockito) | Criação do carrinho com os meios oferecidos, produto inexistente, meios indisponíveis ou vazios sem criar carrinho |
-| `MsPaymentPaymentGatewayAdapterTest` | Unitário (`MockRestServiceServer`) | Corpo enviado ao `ms-payment` (só os 4 últimos dígitos), aprovação, recusa, Pix, e a classificação das falhas: conexão recusada, timeout de conexão e 4xx → não processado; timeout de leitura, 5xx e resposta vazia ou desconhecida → resultado desconhecido |
+| `MsPaymentPaymentProcessorAdapterTest` | Unitário (`MockRestServiceServer`) | Corpo enviado ao `ms-payment` (só os 4 últimos dígitos), aprovação, recusa, Pix, e a classificação das falhas: conexão recusada, timeout de conexão e 4xx → não processado; timeout de leitura, 5xx e resposta vazia ou desconhecida → resultado desconhecido |
 | `CheckoutServiceTest` | Unitário (Mockito) | Aprovação, recusa com liberação do carrinho, meio indisponível, pagamento duplicado, validações de cartão, envio apenas de dados sanitizados, carrinho liberado quando o pagamento certamente não foi processado e mantido em `PROCESSING` quando o resultado é desconhecido |
 | `CheckoutBffApplicationTests` | Integração (`@SpringBootTest` + MockMvc) | Contratos HTTP de sucesso (crédito, débito e Pix), recusa, duplicidade, meio não oferecido, produto inexistente, catálogo e meios de pagamento indisponíveis, checkout usando os meios do carrinho com o `ms-meios-pagamento` fora do ar e erros de protocolo. Usa versões falsas dos microsserviços (`FakeMsProdutosServer`, `FakeMsMeiosPagamentoServer` e `FakeMsPaymentServer`, `HttpServer` do JDK), então não precisa dos serviços reais rodando |
 | `PaymentServiceIntegrationTest` | Integração (HTTP real com o `FakeMsPaymentServer`) | Valor enviado vindo do carrinho, sem número completo, CVV ou titular; recusa libera o carrinho; carrinho aprovado não chama o `ms-payment` de novo; 5xx e timeout mantêm o carrinho em `PROCESSING` (`PAYMENT_NOT_CONFIRMED`); 4xx libera o carrinho (`PAYMENT_SERVICE_UNAVAILABLE`) |
@@ -373,7 +373,7 @@ src/main/java/com/elciocestari/checkoutbff
 │   ├── exceptions/             # Erros de negócio
 │   └── ports/outbound/         # O que o núcleo precisa do mundo externo
 │                               #   ProductCatalogPort, PaymentMethodsPort,
-│                               #   PaymentGatewayPort, CartRepositoryPort, EventPublisherPort
+│                               #   PaymentProcessorPort, CartRepositoryPort, EventPublisherPort
 ├── application/                # Casos de uso (Java puro)
 │   ├── ports/inbound/          # Contratos de entrada: CheckoutUseCase, PreCheckoutUseCase
 │   ├── command/                # Intenções de execução: CheckoutCommand, PreCheckoutCommand, CardInput
@@ -519,7 +519,7 @@ HTTP/1.1 503
 public CheckoutResponse checkout(@RequestBody CheckoutRequest request) { ... }
 ```
 
-A requisição excedente recebe `RequestNotPermitted` antes de o método rodar: ela não consulta o carrinho e não chega ao gateway. O `GlobalExceptionHandler` converte essa exceção no contrato de erro. Os demais endpoints (pré-checkout, Actuator) não têm limite.
+A requisição excedente recebe `RequestNotPermitted` antes de o método rodar: ela não consulta o carrinho e não chega ao `ms-payment`. O `GlobalExceptionHandler` converte essa exceção no contrato de erro. Os demais endpoints (pré-checkout, Actuator) não têm limite.
 
 | Variável | Padrão | Significado |
 |---|---|---|
@@ -557,12 +557,12 @@ HTTP/1.1 429
 ## Decisões e limitações
 
 - **Carrinhos no PostgreSQL**: `JpaCartRepository` implementa `CartRepositoryPort` com Spring Data JPA, e o esquema vem das migrations do Flyway (`db/migration`). Os produtos ficam copiados no carrinho no momento do pré-checkout, sem chave estrangeira para o catálogo, que está em outro banco. A posição de cada item é guardada, então a ordem é mantida e o mesmo produto pode aparecer mais de uma vez. Só o **status** do pagamento é persistido: meio escolhido, data e últimos dígitos aparecem só na resposta. Número completo e CVV nunca são gravados.
-- **Concorrência no checkout**: `claimPayment` é um único `UPDATE ... WHERE status = 'PENDING'`. O PostgreSQL bloqueia a linha, então entre checkouts simultâneos do mesmo carrinho só um muda o status e os demais recebem `DUPLICATE_PAYMENT`. Cada operação do repositório é uma transação curta. O caso de uso **não** é transacional de propósito: nenhuma transação fica aberta durante a chamada ao gateway, e o claim já está gravado e visível para as outras requisições antes do pagamento.
+- **Concorrência no checkout**: `claimPayment` é um único `UPDATE ... WHERE status = 'PENDING'`. O PostgreSQL bloqueia a linha, então entre checkouts simultâneos do mesmo carrinho só um muda o status e os demais recebem `DUPLICATE_PAYMENT`. Cada operação do repositório é uma transação curta. O caso de uso **não** é transacional de propósito: nenhuma transação fica aberta durante a chamada ao `ms-payment`, e o claim já está gravado e visível para as outras requisições antes do pagamento.
 - **Carrinho preso em `PROCESSING`**: se o BFF cair entre o claim e a aprovação ou liberação, o carrinho fica em `PROCESSING` e novas tentativas recebem `DUPLICATE_PAYMENT`. Antes isso sumia com o restart, porque tudo ficava em memória. Não há rotina de recuperação nesta etapa.
 - **Sem expiração de carrinho**: carrinhos antigos ficam no banco.
 - **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient` e circuit breaker. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry automático.
 - **Meios de pagamento via HTTP**: `MsMeiosPagamentoPaymentMethodsAdapter` implementa `PaymentMethodsPort` com `RestClient`. Qualquer falha vira `PAYMENT_METHODS_UNAVAILABLE` (503). O contrato traz `name` e `type`; o `type` é traduzido para o `PaymentMethodType` do BFF, que decide se o meio exige cartão. O frontend continua recebendo só o `name`.
-- **Pagamento no `ms-payment`**: `MsPaymentPaymentGatewayAdapter` implementa `PaymentGatewayPort` com `RestClient` (sobre o `HttpClient` do JDK) e circuit breaker. O valor e a moeda vêm do carrinho gravado, nunca do frontend. Recusa é um resultado normal (`status: DECLINED`), não um erro.
+- **Pagamento no `ms-payment`**: `MsPaymentPaymentProcessorAdapter` implementa `PaymentProcessorPort` com `RestClient` (sobre o `HttpClient` do JDK) e circuit breaker. O valor e a moeda vêm do carrinho gravado, nunca do frontend. Recusa é um resultado normal (`status: DECLINED`), não um erro.
 - **Falha na chamada ao `ms-payment`**: o adapter separa o que **certamente não foi cobrado** (conexão recusada, timeout de conexão, host desconhecido, circuito aberto, 4xx), caso em que o carrinho volta para `PENDING`, do que **pode ter sido cobrado** (timeout de leitura, 5xx, resposta vazia), caso em que o carrinho fica em `PROCESSING`. O `HttpClient` do JDK foi escolhido para esse cliente porque informa o timeout de conexão com uma exceção própria (`HttpConnectTimeoutException`), sem depender do texto da mensagem.
 - **Divergência possível entre BFF e `ms-payment`**: se o `ms-payment` aprovar depois de o BFF desistir (timeout de leitura), o pagamento fica `APPROVED` no `ms-payment` e o carrinho fica em `PROCESSING` no BFF. Não há cobrança dupla, mas também não há reconciliação automática nesta etapa.
 - **Evento de pagamento aprovado**: publicado de forma assíncrona como evento da aplicação (Spring) e consumido por um listener que só faz log. É o ponto de extensão para um broker (RabbitMQ/Kafka).

@@ -1,8 +1,8 @@
 package com.elciocestari.checkoutbff.infrastructure.config;
 
-import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentGatewayPort;
+import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import com.elciocestari.checkoutbff.infrastructure.adapters.outbound.clients.mspayment.MsPaymentClientProperties;
-import com.elciocestari.checkoutbff.infrastructure.adapters.outbound.clients.mspayment.MsPaymentPaymentGatewayAdapter;
+import com.elciocestari.checkoutbff.infrastructure.adapters.outbound.clients.mspayment.MsPaymentPaymentProcessorAdapter;
 import java.net.http.HttpClient;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -14,7 +14,7 @@ import org.springframework.web.client.RestClient;
 @EnableConfigurationProperties(MsPaymentClientProperties.class)
 public class MsPaymentClientConfiguration {
     @Bean
-    PaymentGatewayPort paymentGatewayPort(MsPaymentClientProperties properties) {
+    PaymentProcessorPort paymentProcessorPort(MsPaymentClientProperties properties) {
         // JDK HttpClient (instead of HttpURLConnection): it reports a connect timeout with its own exception type
         // (HttpConnectTimeoutException), so the adapter can tell "request never sent" from "no answer received".
         HttpClient httpClient = HttpClient.newBuilder()
@@ -27,6 +27,6 @@ public class MsPaymentClientConfiguration {
                 .baseUrl(properties.baseUrl())
                 .requestFactory(requestFactory)
                 .build();
-        return new MsPaymentPaymentGatewayAdapter(restClient);
+        return new MsPaymentPaymentProcessorAdapter(restClient);
     }
 }

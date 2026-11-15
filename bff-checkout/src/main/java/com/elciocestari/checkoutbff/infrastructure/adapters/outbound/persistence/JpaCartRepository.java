@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
  * Carts stored in PostgreSQL (schema in {@code db/migration}).
  * <p>
  * Each method is its own short transaction. The checkout use case is deliberately not transactional: the claim
- * must be committed (and visible to concurrent requests) before the payment gateway is called, and no database
+ * must be committed (and visible to concurrent requests) before the payment service is called, and no database
  * transaction stays open while the payment is processed.
  * <p>
  * {@code @Component} instead of {@code @Repository}: database errors are already translated by Spring Data, and
