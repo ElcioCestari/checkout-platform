@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.elciocestari.checkoutbff.support.FakeMsMeiosPagamentoServer;
 import com.elciocestari.checkoutbff.support.FakeMsProdutosServer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,10 +24,12 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 class CheckoutBffApplicationTests {
     private static final FakeMsProdutosServer MS_PRODUTOS = FakeMsProdutosServer.start();
+    private static final FakeMsMeiosPagamentoServer MS_MEIOS_PAGAMENTO = FakeMsMeiosPagamentoServer.start();
 
     @DynamicPropertySource
-    static void msProdutosProperties(DynamicPropertyRegistry registry) {
+    static void clientProperties(DynamicPropertyRegistry registry) {
         registry.add("clients.ms-produtos.base-url", MS_PRODUTOS::baseUrl);
+        registry.add("clients.ms-meios-pagamento.base-url", MS_MEIOS_PAGAMENTO::baseUrl);
     }
 
     @Autowired
@@ -50,6 +53,9 @@ class CheckoutBffApplicationTests {
                 .andExpect(jsonPath("$.products[0].name").value("Plano Premium"))
                 .andExpect(jsonPath("$.paymentMethods.length()").value(3))
                 .andExpect(jsonPath("$.paymentMethods[0].name").value("Cartão de Crédito"))
+                .andExpect(jsonPath("$.paymentMethods[1].name").value("Cartão de Débito"))
+                .andExpect(jsonPath("$.paymentMethods[2].name").value("Pix"))
+                .andExpect(jsonPath("$.paymentMethods[0].type").doesNotExist())
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
@@ -222,5 +228,78 @@ class CheckoutBffApplicationTests {
                 .andExpect(jsonPath("$.errorCode").value("PRODUCT_CATALOG_UNAVAILABLE"))
                 .andExpect(jsonPath("$.frontendError.code").value("P-1011"))
                 .andExpect(jsonPath("$.frontendError.primaryButton.url").value("RETRY"));
+    }
+
+    @Test
+    void debitCheckoutIsApproved() throws Exception {
+        String preCheckoutBody = mockMvc.perform(post("/operations/pre-checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"products":[{"slug":"familia"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String cartId = objectMapper.readTree(preCheckoutBody).get("cartId").asText();
+
+        mockMvc.perform(post("/operations/checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"cartId":"%s","paymentMethod":{"name":"Cartão de Débito","card":{"holderName":"Maria Silva","number":"5555555555554444","expiry":"12/30","cvv":"123"}}}
+                                """.formatted(cartId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APROVADO"))
+                .andExpect(jsonPath("$.payment.method").value("Cartão de Débito"))
+                .andExpect(jsonPath("$.payment.lastDigits").value("4444"))
+                .andExpect(jsonPath("$.payment.amount").value(59.90));
+    }
+
+    @Test
+    void preCheckoutWhenPaymentMethodsFailReturnsServiceUnavailable() throws Exception {
+        MS_MEIOS_PAGAMENTO.unavailable(true);
+        try {
+            mockMvc.perform(post("/operations/pre-checkout")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"products":[{"slug":"premium"}]}
+                                    """))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.displayType").value("BLOCK"))
+                    .andExpect(jsonPath("$.errorCode").value("PAYMENT_METHODS_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.cartId").doesNotExist())
+                    .andExpect(jsonPath("$.frontendError.code").value("P-1012"))
+                    .andExpect(jsonPath("$.frontendError.primaryButton.url").value("RETRY"));
+        } finally {
+            MS_MEIOS_PAGAMENTO.unavailable(false);
+        }
+    }
+
+    @Test
+    void checkoutUsesMethodsRegisteredInCartEvenIfServiceBecomesUnavailable() throws Exception {
+        String preCheckoutBody = mockMvc.perform(post("/operations/pre-checkout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"products":[{"slug":"premium"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String cartId = objectMapper.readTree(preCheckoutBody).get("cartId").asText();
+
+        MS_MEIOS_PAGAMENTO.unavailable(true);
+        try {
+            mockMvc.perform(post("/operations/checkout")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"cartId":"%s","paymentMethod":{"name":"Pix"}}
+                                    """.formatted(cartId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("APROVADO"))
+                    .andExpect(jsonPath("$.payment.method").value("Pix"));
+        } finally {
+            MS_MEIOS_PAGAMENTO.unavailable(false);
+        }
     }
 }

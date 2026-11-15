@@ -9,15 +9,27 @@ services:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
     restart: unless-stopped
 
+  ms-meios-pagamento:
+    build: ../ms-meios-pagamento
+    image: ms-meios-pagamento:local
+    container_name: ms-meios-pagamento
+    ports:
+      - "${MS_MEIOS_PAGAMENTO_PORT:-8082}:8082"
+    environment:
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+    restart: unless-stopped
+
   checkout-bff:
     build: ../bff-checkout
     image: checkout-bff:local
     container_name: checkout-bff
     depends_on:
       - ms-produtos
+      - ms-meios-pagamento
     ports:
       - "${APP_PORT:-8080}:8080"
     environment:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
       MS_PRODUTOS_URL: "http://ms-produtos:8081"
+      MS_MEIOS_PAGAMENTO_URL: "http://ms-meios-pagamento:8082"
     restart: unless-stopped

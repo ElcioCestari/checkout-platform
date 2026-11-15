@@ -6,6 +6,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.InvalidCardException;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodsUnavailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductCatalogUnavailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
 import com.elciocestari.checkoutbff.domain.models.FrontendError;
@@ -92,6 +93,17 @@ public class GlobalExceptionHandler {
                 HttpStatus.SERVICE_UNAVAILABLE, BLOCK, "PRODUCT_CATALOG_UNAVAILABLE", null,
                 "P-1011", "Catálogo indisponível",
                 "Não foi possível carregar os produtos agora. Tente novamente em instantes.",
+                button("Tentar novamente", "RETRY"), null
+        );
+    }
+
+    @ExceptionHandler(PaymentMethodsUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentMethodsUnavailable(PaymentMethodsUnavailableException exception) {
+        log.error("Payment methods unavailable", exception);
+        return error(
+                HttpStatus.SERVICE_UNAVAILABLE, BLOCK, "PAYMENT_METHODS_UNAVAILABLE", null,
+                "P-1012", "Meios de pagamento indisponíveis",
+                "Não foi possível carregar os meios de pagamento agora. Tente novamente em instantes.",
                 button("Tentar novamente", "RETRY"), null
         );
     }

@@ -5,7 +5,7 @@ BFF (Backend for Frontend) de checkout de assinaturas em Spring Boot. Expõe dua
 - **Pré-checkout**: monta o carrinho com os produtos escolhidos e devolve os meios de pagamento disponíveis.
 - **Checkout**: cobra o carrinho (cobrança **simulada**, sem gateway real) e devolve o comprovante.
 
-Os produtos vêm do microsserviço [`ms-produtos`](../ms-produtos), consultado por HTTP. Os meios de pagamento e o gateway ainda são simulados (mocks). Todos são consumidos por interfaces próprias (ports), e nenhum dado de produto ou pagamento fica fixo no controller.
+Os produtos vêm do microsserviço [`ms-produtos`](../ms-produtos) e os meios de pagamento do [`ms-meios-pagamento`](../ms-meios-pagamento), ambos consultados por HTTP. O gateway de pagamento ainda é simulado (mock). Todos são consumidos por interfaces próprias (ports), e nenhum dado de produto ou pagamento fica fixo no controller.
 
 > Este README cobre só o BFF. A visão geral do monorepo está no [README da raiz](../README.md).
 
@@ -39,7 +39,7 @@ Stack: Java 21 · Spring Boot 4 (Web MVC) · JUnit 5 · Mockito · Docker.
 
 ## Como subir
 
-O pré-checkout depende do `ms-produtos`. Sem ele, o BFF sobe normalmente, mas o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE`.
+O pré-checkout depende do `ms-produtos` e do `ms-meios-pagamento`. Sem eles, o BFF sobe normalmente, mas o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE` ou `503 PAYMENT_METHODS_UNAVAILABLE`. O checkout não consulta o `ms-meios-pagamento`: usa os meios registrados no carrinho.
 
 ### Localmente
 
@@ -48,10 +48,11 @@ cd bff-checkout
 ./mvnw spring-boot:run
 ```
 
-A aplicação sobe em `http://localhost:8080` e procura o `ms-produtos` em `http://localhost:8081`. Para mudar:
+A aplicação sobe em `http://localhost:8080` e procura o `ms-produtos` em `http://localhost:8081` e o `ms-meios-pagamento` em `http://localhost:8082`. Para mudar:
 
 ```bash
-MS_PRODUTOS_URL=http://localhost:9091 ./mvnw spring-boot:run -Dspring-boot.run.arguments=--server.port=8090
+MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:9092 \
+  ./mvnw spring-boot:run -Dspring-boot.run.arguments=--server.port=8090
 ```
 
 | Variável | Padrão | Uso |
@@ -59,10 +60,13 @@ MS_PRODUTOS_URL=http://localhost:9091 ./mvnw spring-boot:run -Dspring-boot.run.a
 | `MS_PRODUTOS_URL` | `http://localhost:8081` | URL base do `ms-produtos` |
 | `MS_PRODUTOS_CONNECT_TIMEOUT` | `2s` | Timeout de conexão |
 | `MS_PRODUTOS_READ_TIMEOUT` | `3s` | Timeout de leitura |
+| `MS_MEIOS_PAGAMENTO_URL` | `http://localhost:8082` | URL base do `ms-meios-pagamento` |
+| `MS_MEIOS_PAGAMENTO_CONNECT_TIMEOUT` | `2s` | Timeout de conexão |
+| `MS_MEIOS_PAGAMENTO_READ_TIMEOUT` | `3s` | Timeout de leitura |
 
 ### Com Docker Compose
 
-O compose fica em `infrastructure/` e sobe o BFF junto com o `ms-produtos`. Veja o [README da raiz](../README.md#executando-as-duas-aplicações-juntas).
+O compose fica em `infrastructure/` e sobe o BFF junto com o `ms-produtos` e o `ms-meios-pagamento`. Veja o [README da raiz](../README.md#executando-as-três-aplicações-juntas).
 
 ### Com Docker (sem Compose)
 
@@ -90,10 +94,11 @@ Sobre a imagem:
 
 | Suíte | Tipo | O que cobre |
 |---|---|---|
-| `MsProdutosProductCatalogAdapterTest` | Unitário (`MockRestServiceServer`) | Mapeamento do DTO do `ms-produtos`, 404 → produto inexistente, 5xx/falha de conexão/payload inválido → catálogo indisponível |
-| `PreCheckoutServiceTest` | Unitário (Mockito) | Criação do carrinho e produto inexistente |
+| `MsProdutosProductCatalogAdapterTest` | Unitário (`MockRestServiceServer`) | Mapeamento do DTO do `ms-produtos`, 404 → produto inexistente, 5xx/falha de conexão/payload vazio → catálogo indisponível |
+| `MsMeiosPagamentoPaymentMethodsAdapterTest` | Unitário (`MockRestServiceServer`) | Mapeamento do DTO do `ms-meios-pagamento`, tipo desconhecido ignorado, lista vazia, 4xx/5xx/falha de conexão/payload vazio → meios indisponíveis |
+| `PreCheckoutServiceTest` | Unitário (Mockito) | Criação do carrinho com os meios oferecidos, produto inexistente, meios indisponíveis ou vazios sem criar carrinho |
 | `CheckoutServiceTest` | Unitário (Mockito) | Aprovação, recusa com liberação do carrinho, meio indisponível, pagamento duplicado, validações de cartão e envio apenas de dados sanitizados ao gateway |
-| `CheckoutBffApplicationTests` | Integração (`@SpringBootTest` + MockMvc) | Contratos HTTP de sucesso (cartão e Pix), recusa, duplicidade, produto inexistente, catálogo indisponível e erros de protocolo. Usa um `ms-produtos` falso (`FakeMsProdutosServer`, `HttpServer` do JDK), então não precisa do serviço real rodando |
+| `CheckoutBffApplicationTests` | Integração (`@SpringBootTest` + MockMvc) | Contratos HTTP de sucesso (crédito, débito e Pix), recusa, duplicidade, meio não oferecido, produto inexistente, catálogo e meios de pagamento indisponíveis, checkout usando os meios do carrinho com o `ms-meios-pagamento` fora do ar e erros de protocolo. Usa versões falsas dos microsserviços (`FakeMsProdutosServer` e `FakeMsMeiosPagamentoServer`, `HttpServer` do JDK), então não precisa dos serviços reais rodando |
 
 ### Chamadas manuais com arquivos `.http`
 
@@ -176,7 +181,7 @@ curl -s -X POST http://localhost:8080/operations/checkout \
 | `premium` | Plano Premium | 39,90 BRL |
 | `familia` | Plano Família | 59,90 BRL |
 
-Meios de pagamento: **Cartão de Crédito**, **Cartão de Débito**, **Pix**.
+Meios de pagamento (servidos pelo `ms-meios-pagamento`): **Cartão de Crédito**, **Cartão de Débito**, **Pix**.
 
 ### `POST /operations/pre-checkout`
 
@@ -299,7 +304,8 @@ No **Pix**, `payment.lastDigits` traz o código Pix simulado (ex.: `PIX-3F9A1C2B
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | BLOCK | P-1008 | `Content-Type` diferente de `application/json` |
 | `METHOD_NOT_ALLOWED` | 405 | BLOCK | P-1009 | Método HTTP não suportado na rota |
 | `RESOURCE_NOT_FOUND` | 404 | BLOCK | P-1010 | Rota inexistente |
-| `PRODUCT_CATALOG_UNAVAILABLE` | 503 | BLOCK | P-1011 | `ms-produtos` fora do ar, com timeout, respondendo 5xx ou payload inválido |
+| `PRODUCT_CATALOG_UNAVAILABLE` | 503 | BLOCK | P-1011 | `ms-produtos` fora do ar, com timeout, respondendo 5xx ou payload vazio |
+| `PAYMENT_METHODS_UNAVAILABLE` | 503 | BLOCK | P-1012 | `ms-meios-pagamento` fora do ar, com timeout, respondendo erro ou payload vazio |
 | `UNEXPECTED_ERROR` | 500 | BLOCK | P-1999 | Falha inesperada (o detalhe vai só para o log) |
 
 ---
@@ -307,7 +313,10 @@ No **Pix**, `payment.lastDigits` traz o código Pix simulado (ex.: `PIX-3F9A1C2B
 ## Regras de negócio
 
 - O checkout só aceita `cartId` criado no pré-checkout.
-- O meio de pagamento deve ser um dos devolvidos para **aquele** carrinho.
+- Os meios disponíveis vêm do `ms-meios-pagamento` no pré-checkout e ficam **registrados no carrinho**. O checkout não consulta o microsserviço de novo.
+- O meio de pagamento deve ser um dos devolvidos para **aquele** carrinho. Essa validação é do BFF, não do `ms-meios-pagamento`.
+- Meio com tipo que o BFF não sabe processar não é oferecido (é ignorado com log de aviso).
+- Se nenhum meio estiver disponível, o pré-checkout devolve `INVALID_REQUEST`.
 - Produto inexistente no pré-checkout devolve `PRODUCT_NOT_FOUND`.
 - Cartão com número terminado em `0002` é recusado (`PAYMENT_DECLINED`). Após a recusa, o carrinho volta a aceitar pagamento.
 - Carrinho aprovado não pode ser pago de novo (`DUPLICATE_PAYMENT`). Duas requisições simultâneas para o mesmo carrinho também são barradas: o carrinho passa atomicamente por `PENDING → PROCESSING → APPROVED`.
@@ -345,11 +354,12 @@ src/main/java/com/elciocestari/checkoutbff
 └── infrastructure/             # Spring e detalhes técnicos
     ├── adapters/inbound/rest/  # Controller, DTOs HTTP, GlobalExceptionHandler
     ├── adapters/outbound/
-    │   ├── clients/            # Mocks de meios de pagamento e gateway
-    │   │   └── msprodutos/     # Cliente HTTP do ms-produtos (adapter, DTO, propriedades)
+    │   ├── clients/            # Mock do gateway de pagamento
+    │   │   ├── msprodutos/     # Cliente HTTP do ms-produtos (adapter, DTO, propriedades)
+    │   │   └── msmeiospagamento/ # Cliente HTTP do ms-meios-pagamento (adapter, DTO, propriedades)
     │   ├── persistence/        # Repositório de carrinhos em memória
     │   └── events/             # Publicação assíncrona do evento de pagamento aprovado
-    └── config/                 # Registro dos casos de uso como beans, Clock, TraceIdFilter
+    └── config/                 # Casos de uso como beans, clientes HTTP, Clock, TraceIdFilter
 ```
 
 Responsabilidades por tipo de objeto:
@@ -393,7 +403,8 @@ O controller converte o Request DTO em Command e o Result em Response DTO. `doma
 
 - **Armazenamento em memória**: carrinhos e status de pagamento se perdem ao reiniciar. Não há expiração de carrinho.
 - **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient`. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry nem circuit breaker nesta etapa.
-- **Serviços externos simulados**: meios de pagamento e gateway ainda são mocks em `adapters/outbound/clients`.
+- **Meios de pagamento via HTTP**: `MsMeiosPagamentoPaymentMethodsAdapter` implementa `PaymentMethodsPort` com `RestClient`. Qualquer falha vira `PAYMENT_METHODS_UNAVAILABLE` (503). O contrato traz `name` e `type`; o `type` é traduzido para o `PaymentMethodType` do BFF, que decide se o meio exige cartão. O frontend continua recebendo só o `name`.
+- **Gateway simulado**: o gateway de pagamento ainda é um mock em `adapters/outbound/clients`.
 - **Evento de pagamento aprovado**: publicado de forma assíncrona como evento da aplicação (Spring) e consumido por um listener que só faz log. É o ponto de extensão para um broker (RabbitMQ/Kafka).
 - **Erros inesperados devolvem 500**, no mesmo contrato de erro. Todos os erros de request e de negócio são 4xx.
 - **Sem algoritmo de Luhn** na validação do cartão, para que qualquer número terminado em `0002` simule a recusa.
