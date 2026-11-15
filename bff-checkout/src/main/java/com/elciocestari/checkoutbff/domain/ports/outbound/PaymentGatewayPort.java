@@ -1,13 +1,16 @@
 package com.elciocestari.checkoutbff.domain.ports.outbound;
 
-import com.elciocestari.checkoutbff.domain.models.PaymentCard;
-import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
+import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
-import java.math.BigDecimal;
 
 public interface PaymentGatewayPort {
     /**
-     * @param card sanitized card data, or {@code null} for methods that do not require a card (Pix)
+     * Charges the order. A declined payment is a normal result ({@code approved == false}), not an exception.
+     *
+     * @throws PaymentServiceUnavailableException the payment was certainly not processed (safe to try again)
+     * @throws PaymentNotConfirmedException       the outcome is unknown: the payment may have been processed
      */
-    PaymentResult processPayment(PaymentMethod paymentMethod, BigDecimal amount, PaymentCard card);
+    PaymentResult processPayment(PaymentOrder order);
 }

@@ -10,6 +10,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.InvalidCardException;
 import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedException;
 import com.elciocestari.checkoutbff.domain.models.*;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
@@ -66,19 +67,27 @@ public class CheckoutService implements CheckoutUseCase {
         }
 
         boolean approved = false;
+        // Set when the payment service may have charged without confirming it: the cart must then stay PROCESSING.
+        boolean outcomeUnknown = false;
         try {
             BigDecimal amount = cart.products().stream()
                     .map(Product::price)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             String currency = cart.products().getFirst().currency();
-            var result = paymentGateway.processPayment(paymentMethod, amount, card);
+            PaymentResult result;
+            try {
+                result = paymentGateway.processPayment(new PaymentOrder(cartId, paymentMethod, amount, currency, card));
+            } catch (PaymentNotConfirmedException exception) {
+                outcomeUnknown = true;
+                throw exception;
+            }
             if (!result.approved()) {
                 throw new PaymentDeclinedException(cartId);
             }
 
             cartRepository.approvePayment(cartId);
             approved = true;
-            Instant paidAt = Instant.now(clock);
+            Instant paidAt = result.processedAt();
             eventPublisher.publish(new PaymentApprovedEvent(cartId, amount, paidAt));
 
             return new CheckoutResult(
@@ -89,7 +98,7 @@ public class CheckoutService implements CheckoutUseCase {
                     cart.products()
             );
         } finally {
-            if (!approved) {
+            if (!approved && !outcomeUnknown) {
                 cartRepository.releasePayment(cartId);
             }
         }

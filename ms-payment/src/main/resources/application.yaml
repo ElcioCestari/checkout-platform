@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: ms-payment
+  datasource:
+    url: ${MS_PAYMENT_DB_URL:jdbc:postgresql://localhost:5432/ms_payment}
+    username: ${MS_PAYMENT_DB_USERNAME:ms_payment}
+    password: ${MS_PAYMENT_DB_PASSWORD:ms_payment}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # the schema is owned by Flyway (db/migration); Hibernate only checks it
+
+server:
+  port: ${SERVER_PORT:8083}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db # payments cannot be recorded without the database

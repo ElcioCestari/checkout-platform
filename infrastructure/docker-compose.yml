@@ -8,7 +8,7 @@ x-healthcheck: &healthcheck
 
 services:
   # One PostgreSQL for development, with a separate database and user per application
-  # (checkout_bff and ms_produtos). The init script runs only when the volume is created.
+  # (checkout_bff, ms_produtos and ms_payment). The init script runs only when the volume is created.
   postgres:
     image: postgres:17-alpine
     container_name: checkout-postgres
@@ -19,6 +19,7 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"
       BFF_DB_PASSWORD: "${BFF_DB_PASSWORD:-checkout_bff}"
       MS_PRODUTOS_DB_PASSWORD: "${MS_PRODUTOS_DB_PASSWORD:-ms_produtos}"
+      MS_PAYMENT_DB_PASSWORD: "${MS_PAYMENT_DB_PASSWORD:-ms_payment}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
@@ -62,6 +63,26 @@ services:
       test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health/readiness"]
     restart: unless-stopped
 
+  ms-payment:
+    build: ../ms-payment
+    image: ms-payment:local
+    container_name: ms-payment
+    # The database is a real dependency (Flyway runs at startup), so wait until it is healthy.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${MS_PAYMENT_PORT:-8083}:8083"
+    environment:
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+      MS_PAYMENT_DB_URL: "jdbc:postgresql://postgres:5432/ms_payment"
+      MS_PAYMENT_DB_USERNAME: ms_payment
+      MS_PAYMENT_DB_PASSWORD: "${MS_PAYMENT_DB_PASSWORD:-ms_payment}"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health/readiness"]
+    restart: unless-stopped
+
   checkout-bff:
     build: ../bff-checkout
     image: checkout-bff:local
@@ -75,12 +96,15 @@ services:
         condition: service_started
       ms-meios-pagamento:
         condition: service_started
+      ms-payment:
+        condition: service_started
     ports:
       - "${APP_PORT:-8080}:8080"
     environment:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
       MS_PRODUTOS_URL: "http://ms-produtos:8081"
       MS_MEIOS_PAGAMENTO_URL: "http://ms-meios-pagamento:8082"
+      MS_PAYMENT_URL: "http://ms-payment:8083"
       BFF_DB_URL: "jdbc:postgresql://postgres:5432/checkout_bff"
       BFF_DB_USERNAME: checkout_bff
       BFF_DB_PASSWORD: "${BFF_DB_PASSWORD:-checkout_bff}"

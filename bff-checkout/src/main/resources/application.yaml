@@ -23,6 +23,10 @@ clients:
     base-url: ${MS_MEIOS_PAGAMENTO_URL:http://localhost:8082}
     connect-timeout: ${MS_MEIOS_PAGAMENTO_CONNECT_TIMEOUT:2s}
     read-timeout: ${MS_MEIOS_PAGAMENTO_READ_TIMEOUT:3s}
+  ms-payment:
+    base-url: ${MS_PAYMENT_URL:http://localhost:8083}
+    connect-timeout: ${MS_PAYMENT_CONNECT_TIMEOUT:2s}
+    read-timeout: ${MS_PAYMENT_READ_TIMEOUT:5s}
 
 # Circuit breakers of the outbound HTTP integrations (used by @CircuitBreaker in the adapters).
 resilience4j:
@@ -40,6 +44,12 @@ resilience4j:
         failure-rate-threshold: ${MS_MEIOS_PAGAMENTO_CB_FAILURE_RATE_THRESHOLD:50}
         wait-duration-in-open-state: ${MS_MEIOS_PAGAMENTO_CB_WAIT_DURATION_IN_OPEN_STATE:10s}
         permitted-number-of-calls-in-half-open-state: ${MS_MEIOS_PAGAMENTO_CB_PERMITTED_CALLS_IN_HALF_OPEN_STATE:2}
+      ms-payment:
+        sliding-window-size: ${MS_PAYMENT_CB_SLIDING_WINDOW_SIZE:10}
+        minimum-number-of-calls: ${MS_PAYMENT_CB_MINIMUM_NUMBER_OF_CALLS:5}
+        failure-rate-threshold: ${MS_PAYMENT_CB_FAILURE_RATE_THRESHOLD:50}
+        wait-duration-in-open-state: ${MS_PAYMENT_CB_WAIT_DURATION_IN_OPEN_STATE:10s}
+        permitted-number-of-calls-in-half-open-state: ${MS_PAYMENT_CB_PERMITTED_CALLS_IN_HALF_OPEN_STATE:2}
   # Rate limit of POST /operations/checkout (used by @RateLimiter in CheckoutController).
   # Global to this instance: the limit is shared by all clients, not per IP.
   ratelimiter:

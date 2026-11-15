@@ -7,6 +7,8 @@ import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodsUnavailableException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductCatalogUnavailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.ProductNotFoundException;
 import com.elciocestari.checkoutbff.domain.models.FrontendError;
@@ -106,6 +108,28 @@ public class GlobalExceptionHandler {
                 "P-1012", "Meios de pagamento indisponíveis",
                 "Não foi possível carregar os meios de pagamento agora. Tente novamente em instantes.",
                 button("Tentar novamente", "RETRY"), null
+        );
+    }
+
+    @ExceptionHandler(PaymentServiceUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentServiceUnavailable(PaymentServiceUnavailableException exception) {
+        log.error("Payment service unavailable, payment not processed", exception);
+        return error(
+                HttpStatus.SERVICE_UNAVAILABLE, BLOCK, "PAYMENT_SERVICE_UNAVAILABLE", exception.cartId(),
+                "P-1014", "Pagamento indisponível",
+                "Não foi possível processar o pagamento agora e nenhuma cobrança foi feita. Tente novamente em instantes.",
+                button("Tentar novamente", "RETRY"), null
+        );
+    }
+
+    @ExceptionHandler(PaymentNotConfirmedException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentNotConfirmed(PaymentNotConfirmedException exception) {
+        log.error("Payment outcome not confirmed, cart kept in PROCESSING", exception);
+        return error(
+                HttpStatus.SERVICE_UNAVAILABLE, BLOCK, "PAYMENT_NOT_CONFIRMED", exception.cartId(),
+                "P-1015", "Pagamento não confirmado",
+                "Não conseguimos confirmar o seu pagamento. Para evitar cobrança em duplicidade, não tente pagar novamente agora.",
+                button("Voltar ao checkout", "/checkout"), null
         );
     }
 

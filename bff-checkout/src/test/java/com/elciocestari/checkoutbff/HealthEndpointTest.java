@@ -19,7 +19,8 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 @SpringBootTest(properties = {
         "clients.ms-produtos.base-url=http://localhost:1",
-        "clients.ms-meios-pagamento.base-url=http://localhost:1"
+        "clients.ms-meios-pagamento.base-url=http://localhost:1",
+        "clients.ms-payment.base-url=http://localhost:1"
 })
 @AutoConfigureMockMvc
 class HealthEndpointTest {

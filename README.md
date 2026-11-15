@@ -6,23 +6,32 @@ Monorepo da plataforma de checkout de assinaturas. Reúne aplicações Spring Bo
 
 ```
                                           GET /products/{slug}   ┌──────────────────────┐
-                                       ┌────────────────────────▶│     ms-produtos      │
-             ┌──────────────┐          │                         │  :8081 · catálogo    │
- Frontend ──▶│ bff-checkout │──────────┤                         └──────────────────────┘
-             │    :8080     │          │  GET /payment-methods   ┌──────────────────────┐
-             └──────────────┘          └────────────────────────▶│  ms-meios-pagamento  │
-                                                                 │  :8082 · meios       │
-                                                                 └──────────────────────┘
+                                       ┌────────────────────────▶│     ms-produtos      │──┐
+                                       │                         │  :8081 · catálogo    │  │
+             ┌──────────────┐          │                         └──────────────────────┘  │
+ Frontend ──▶│ bff-checkout │──────────┤  GET /payment-methods   ┌──────────────────────┐  │
+             │    :8080     │          ├────────────────────────▶│  ms-meios-pagamento  │  │
+             └──────┬───────┘          │                         │  :8082 · meios       │  │
+                    │                  │  POST /payments         ┌──────────────────────┐  │
+                    │                  └────────────────────────▶│      ms-payment      │──┤
+                    │                                            │  :8083 · pagamento   │  │
+                    │                                            └──────────────────────┘  │
+                    │              ┌───────────────────────────────────────────────────┐  │
+                    └─────────────▶│ PostgreSQL :5432 — um banco por aplicação:        │◀─┘
+                                   │ checkout_bff · ms_produtos · ms_payment           │
+                                   └───────────────────────────────────────────────────┘
  Frontend → BFF: POST /operations/pre-checkout, POST /operations/checkout
- BFF: orquestração, carrinho, meios oferecidos por carrinho,
-      validação do meio escolhido, gateway (mock), contrato de erro
+ BFF: orquestração, carrinho e seu estado, meios oferecidos por carrinho,
+      validação do meio escolhido, contrato de erro
+ ms-payment: gateway simulado (recusa do final 0002, código Pix) e registro das tentativas
 ```
 
 | Aplicação | Responsabilidade | Arquitetura | Porta |
 |---|---|---|---|
-| [`bff-checkout`](bff-checkout) | Orquestra o pré-checkout e o checkout para o frontend: monta o carrinho com os produtos do `ms-produtos` e os meios do `ms-meios-pagamento`, registra os meios oferecidos em cada carrinho, valida e cobra o pagamento (simulado) e traduz erros para o contrato do frontend | Hexagonal (ports & adapters) | 8080 |
+| [`bff-checkout`](bff-checkout) | Orquestra o pré-checkout e o checkout para o frontend: monta o carrinho com os produtos do `ms-produtos` e os meios do `ms-meios-pagamento`, registra os meios oferecidos em cada carrinho, valida o pagamento, delega a cobrança ao `ms-payment`, controla o estado do carrinho e traduz erros para o contrato do frontend | Hexagonal (ports & adapters) | 8080 |
 | [`ms-produtos`](ms-produtos) | Dono dos dados do catálogo de produtos. Expõe a consulta de produto por slug | Camadas (`controller` → `service` → `repository`) | 8081 |
 | [`ms-meios-pagamento`](ms-meios-pagamento) | Dono dos meios de pagamento aceitos pela plataforma. Expõe a lista de meios disponíveis | Camadas (`controller` → `service` → `repository`) | 8082 |
+| [`ms-payment`](ms-payment) | Processa o pagamento: executa o gateway simulado, decide aprovação ou recusa e registra cada tentativa | Camadas (`controller` → `service` → `gateway`/`repository`) | 8083 |
 
 O BFF acessa cada microsserviço por uma porta de saída, implementada por um adapter HTTP com DTOs próprios:
 
@@ -30,38 +39,43 @@ O BFF acessa cada microsserviço por uma porta de saída, implementada por um ad
 |---|---|---|
 | `ProductCatalogPort` | `MsProdutosProductCatalogAdapter` | `ms-produtos` |
 | `PaymentMethodsPort` | `MsMeiosPagamentoPaymentMethodsAdapter` | `ms-meios-pagamento` |
+| `PaymentGatewayPort` | `MsPaymentPaymentGatewayAdapter` | `ms-payment` |
 
 O caso de uso de pré-checkout não conhece HTTP nem os dados internos dos microsserviços.
 
-O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os meios oferecidos em cada carrinho e validar, no checkout, se o meio escolhido foi oferecido naquele carrinho continua sendo regra do BFF. O gateway de pagamento continua simulado dentro do BFF.
+O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os meios oferecidos em cada carrinho e validar, no checkout, se o meio escolhido foi oferecido naquele carrinho continua sendo regra do BFF.
+
+O `ms-payment` decide o resultado da cobrança (gateway simulado). O BFF continua dono do carrinho: valida o carrinho e o meio, reserva o pagamento (`PENDING → PROCESSING`), envia ao `ms-payment` o valor calculado a partir do carrinho gravado e atualiza o estado conforme a resposta. O cartão é validado no BFF, e só os **4 últimos dígitos** seguem para o `ms-payment`: número completo e CVV não saem do BFF. Contrato e tratamento de falhas no [README do ms-payment](ms-payment/README.md) e no [README do BFF](bff-checkout/README.md#decisões-e-limitações).
 
 ## Persistência (PostgreSQL)
 
-Cada aplicação é dona dos próprios dados e acessa **só o seu banco**. Em desenvolvimento, um único container PostgreSQL hospeda os dois bancos, com usuários separados:
+Cada aplicação é dona dos próprios dados e acessa **só o seu banco**. Em desenvolvimento, um único container PostgreSQL hospeda os três bancos, com usuários separados:
 
 | Aplicação | Banco / usuário | O que guarda | Implementação |
 |---|---|---|---|
 | `bff-checkout` | `checkout_bff` | Carrinhos (`cart`), produtos do carrinho no momento do pré-checkout (`cart_product`) e meios oferecidos (`cart_payment_method`) | `JpaCartRepository` implementa `CartRepositoryPort` |
 | `ms-produtos` | `ms_produtos` | Catálogo (`product`) | `JpaProductRepository` implementa `ProductRepository` |
+| `ms-payment` | `ms_payment` | Uma linha por tentativa de pagamento, aprovada ou recusada (`payment`), só com os 4 últimos dígitos ou o código Pix | `JpaPaymentRepository` implementa `PaymentRepository` |
 | `ms-meios-pagamento` | — | Continua em memória nesta etapa | `InMemoryPaymentMethodRepository` |
 
 - **Acesso:** Spring Data JPA. As entidades JPA ficam no pacote de persistência de cada aplicação, separadas dos modelos de domínio. Nenhuma classe de persistência é compartilhada.
 - **Esquema:** criado pelas migrations do Flyway de cada aplicação (`src/main/resources/db/migration`), na subida. O Hibernate só valida (`ddl-auto: validate`). O catálogo é inserido por uma migration.
 - **Bancos e usuários:** criados por `infrastructure/postgres/init-databases.sh`, na primeira subida do volume. Um usuário não consegue conectar no banco do outro.
-- **Dados de cartão:** o número completo e o CVV **nunca** são gravados. O carrinho guarda só o status do pagamento (`PENDING`, `PROCESSING`, `APPROVED`).
+- **Dados de cartão:** o número completo e o CVV **nunca** são gravados nem enviados entre serviços. O carrinho guarda só o status do pagamento (`PENDING`, `PROCESSING`, `APPROVED`); o `ms-payment` guarda os 4 últimos dígitos.
 
 ## Resiliência
 
 | Mecanismo | Onde | Resumo |
 |---|---|---|
-| Health checks (Actuator) | As três aplicações | Só `health` é exposto: `/actuator/health`, `/actuator/health/liveness` e `/actuator/health/readiness`, sem detalhes internos |
-| Circuit breaker (Resilience4j) | BFF, nas chamadas ao `ms-produtos` e ao `ms-meios-pagamento` | Um circuito por integração, com limites próprios. Aberto, falha na hora com o mesmo 503 de indisponibilidade, sem chamar o serviço. O 404 de produto não abre o circuito |
+| Health checks (Actuator) | As quatro aplicações | Só `health` é exposto: `/actuator/health`, `/actuator/health/liveness` e `/actuator/health/readiness`, sem detalhes internos |
+| Circuit breaker (Resilience4j) | BFF, nas chamadas ao `ms-produtos`, ao `ms-meios-pagamento` e ao `ms-payment` | Um circuito por integração, com limites próprios. Aberto, falha na hora com o mesmo 503 de indisponibilidade, sem chamar o serviço. O 404 de produto não abre o circuito |
 | Rate limiting (Resilience4j) | BFF, só em `POST /operations/checkout` | `@RateLimiter` com 10 requisições por minuto (configurável), somando todos os clientes. Excedente recebe `429 TOO_MANY_REQUESTS` no contrato de erro, sem executar o checkout |
 
 ```bash
 curl -s http://localhost:8080/actuator/health/readiness   # BFF
 curl -s http://localhost:8081/actuator/health/readiness   # ms-produtos
 curl -s http://localhost:8082/actuator/health/readiness   # ms-meios-pagamento
+curl -s http://localhost:8083/actuator/health/readiness   # ms-payment
 # {"status":"UP"}
 ```
 
@@ -132,14 +146,21 @@ cd ms-meios-pagamento
 curl -s http://localhost:8082/payment-methods
 ```
 
-**bff-checkout** (porta 8080, procura o `ms-produtos` em `http://localhost:8081` e o `ms-meios-pagamento` em `http://localhost:8082`):
+**ms-payment** (porta 8083, banco `ms_payment`):
+
+```bash
+cd ms-payment
+./mvnw spring-boot:run
+```
+
+**bff-checkout** (porta 8080, procura o `ms-produtos` em `http://localhost:8081`, o `ms-meios-pagamento` em `http://localhost:8082` e o `ms-payment` em `http://localhost:8083`):
 
 ```bash
 cd bff-checkout
 ./mvnw spring-boot:run
 ```
 
-O BFF sobe mesmo sem os microsserviços, mas aí o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE` (sem `ms-produtos`) ou `503 PAYMENT_METHODS_UNAVAILABLE` (sem `ms-meios-pagamento`).
+O BFF sobe mesmo sem os microsserviços, mas aí o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE` (sem `ms-produtos`) ou `503 PAYMENT_METHODS_UNAVAILABLE` (sem `ms-meios-pagamento`), e o checkout devolve `503 PAYMENT_SERVICE_UNAVAILABLE` (sem `ms-payment`, com o carrinho liberado para nova tentativa).
 
 Para trocar portas ou endereços:
 
@@ -147,9 +168,10 @@ Para trocar portas ou endereços:
 # microsserviços em outras portas
 SERVER_PORT=9091 ./mvnw spring-boot:run   # dentro de ms-produtos
 SERVER_PORT=9092 ./mvnw spring-boot:run   # dentro de ms-meios-pagamento
+SERVER_PORT=9093 ./mvnw spring-boot:run   # dentro de ms-payment
 
 # BFF em outra porta, apontando para os microsserviços
-MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:9092 \
+MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:9092 MS_PAYMENT_URL=http://localhost:9093 \
   ./mvnw spring-boot:run -Dspring-boot.run.arguments=--server.port=8090
 ```
 
@@ -162,10 +184,11 @@ Cada aplicação é um projeto Maven próprio. Se o IntelliJ não mostrar o bot�
 | `bff-checkout` | `com.elciocestari.checkoutbff.CheckoutBffApplication` |
 | `ms-produtos` | `com.elciocestari.msprodutos.MsProdutosApplication` |
 | `ms-meios-pagamento` | `com.elciocestari.msmeiospagamento.MsMeiosPagamentoApplication` |
+| `ms-payment` | `com.elciocestari.mspayment.MsPaymentApplication` |
 
-## Executando as três aplicações juntas
+## Executando as aplicações juntas
 
-### Localmente (três terminais)
+### Localmente (quatro terminais, com o PostgreSQL do compose)
 
 ```bash
 # terminal 1
@@ -175,6 +198,9 @@ cd ms-produtos && ./mvnw spring-boot:run
 cd ms-meios-pagamento && ./mvnw spring-boot:run
 
 # terminal 3
+cd ms-payment && ./mvnw spring-boot:run
+
+# terminal 4
 cd bff-checkout && ./mvnw spring-boot:run
 ```
 
@@ -198,15 +224,15 @@ docker compose -f infrastructure/docker-compose.yml logs -f
 docker compose -f infrastructure/docker-compose.yml down
 ```
 
-O compose sobe quatro containers: `postgres`, `ms-produtos`, `ms-meios-pagamento` e `checkout-bff`.
+O compose sobe cinco containers: `postgres`, `ms-produtos`, `ms-meios-pagamento`, `ms-payment` e `checkout-bff`.
 
 Cada aplicação tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. O PostgreSQL usa `pg_isready`. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`.
 
 Dependências entre containers:
-- O BFF e o `ms-produtos` **esperam o PostgreSQL ficar `healthy`** (`service_healthy`). O banco é uma dependência real: o Flyway roda na subida e a aplicação não funciona sem ele.
+- O BFF, o `ms-produtos` e o `ms-payment` **esperam o PostgreSQL ficar `healthy`** (`service_healthy`). O banco é uma dependência real: o Flyway roda na subida e a aplicação não funciona sem ele.
 - O BFF só espera os microsserviços **iniciarem** (`service_started`). Ele trata a ausência deles com 503 e circuit breaker, e esperar o `healthy` criaria um acoplamento artificial. Um container `healthy` indica que **a própria aplicação** está pronta, não que os serviços que ela chama estejam no ar.
 
-Os dados ficam no volume `postgres-data` e sobrevivem a `down` e a reinícios. O script `infrastructure/postgres/init-databases.sh`, que cria os bancos e usuários, **só roda quando o volume é criado**. Para recomeçar do zero (ou depois de mudar o script ou as senhas), apague o volume:
+Os dados ficam no volume `postgres-data` e sobrevivem a `down` e a reinícios. O script `infrastructure/postgres/init-databases.sh`, que cria os bancos e usuários, **só roda quando o volume é criado**. Para recomeçar do zero (ou depois de mudar o script ou as senhas), apague o volume. **Quem já tinha o volume de antes do `ms-payment` precisa fazer isso uma vez**, senão o banco `ms_payment` não existe e o `ms-payment` não sobe:
 
 ```bash
 docker compose -f infrastructure/docker-compose.yml down -v
@@ -218,13 +244,14 @@ docker compose -f infrastructure/docker-compose.yml down -v
 | `POSTGRES_PASSWORD` | `postgres` | Senha do superusuário |
 | `BFF_DB_PASSWORD` | `checkout_bff` | Senha do usuário `checkout_bff` |
 | `MS_PRODUTOS_DB_PASSWORD` | `ms_produtos` | Senha do usuário `ms_produtos` |
+| `MS_PAYMENT_DB_PASSWORD` | `ms_payment` | Senha do usuário `ms_payment` |
 
 As senhas padrão servem só para desenvolvimento.
 
-No compose, o BFF fala com os microsserviços pela rede interna, usando o nome do serviço: `MS_PRODUTOS_URL=http://ms-produtos:8081` e `MS_MEIOS_PAGAMENTO_URL=http://ms-meios-pagamento:8082`. As portas publicadas são 8080 (BFF), 8081 (ms-produtos), 8082 (ms-meios-pagamento) e 5432 (PostgreSQL). Se estiverem em uso, troque com `APP_PORT`, `MS_PRODUTOS_PORT`, `MS_MEIOS_PAGAMENTO_PORT` e `POSTGRES_PORT`:
+No compose, o BFF fala com os microsserviços pela rede interna, usando o nome do serviço: `MS_PRODUTOS_URL=http://ms-produtos:8081`, `MS_MEIOS_PAGAMENTO_URL=http://ms-meios-pagamento:8082` e `MS_PAYMENT_URL=http://ms-payment:8083`. As portas publicadas são 8080 (BFF), 8081 (ms-produtos), 8082 (ms-meios-pagamento), 8083 (ms-payment) e 5432 (PostgreSQL). Se estiverem em uso, troque com `APP_PORT`, `MS_PRODUTOS_PORT`, `MS_MEIOS_PAGAMENTO_PORT`, `MS_PAYMENT_PORT` e `POSTGRES_PORT`:
 
 ```bash
-APP_PORT=8090 MS_PRODUTOS_PORT=8091 MS_MEIOS_PAGAMENTO_PORT=8092 POSTGRES_PORT=5433 \
+APP_PORT=8090 MS_PRODUTOS_PORT=8091 MS_MEIOS_PAGAMENTO_PORT=8092 MS_PAYMENT_PORT=8093 POSTGRES_PORT=5433 \
   docker compose -f infrastructure/docker-compose.yml up -d --build
 ```
 
@@ -236,17 +263,19 @@ Cada aplicação é testada de forma independente:
 cd bff-checkout && ./mvnw test
 cd ms-produtos && ./mvnw test
 cd ms-meios-pagamento && ./mvnw test
+cd ms-payment && ./mvnw test
 ```
 
-Os testes do BFF **não** precisam dos microsserviços rodando. O teste de integração usa versões falsas do `ms-produtos` e do `ms-meios-pagamento` (`HttpServer` do JDK), e os testes dos adapters usam o `MockRestServiceServer`.
+Os testes do BFF **não** precisam dos microsserviços rodando. Os testes de integração usam versões falsas do `ms-produtos`, do `ms-meios-pagamento` e do `ms-payment` (`HttpServer` do JDK), e os testes dos adapters usam o `MockRestServiceServer`.
 
-Os testes do BFF e do `ms-produtos` **precisam do Docker**: o Testcontainers sobe um PostgreSQL 17 real e descartável (URL `jdbc:tc:` em `src/test/resources/application.properties`). Nenhum banco local é usado. Na primeira execução, a imagem `postgres:17-alpine` é baixada.
+Os testes do BFF, do `ms-produtos` e do `ms-payment` **precisam do Docker**: o Testcontainers sobe um PostgreSQL 17 real e descartável (URL `jdbc:tc:` em `src/test/resources/application.properties`). Nenhum banco local é usado. Na primeira execução, a imagem `postgres:17-alpine` é baixada.
 
-Detalhes de API, contrato de erro, regras de negócio e coleções `.http` estão no [README do BFF](bff-checkout/README.md). Os contratos dos microsserviços estão nos READMEs do [ms-produtos](ms-produtos/README.md) e do [ms-meios-pagamento](ms-meios-pagamento/README.md).
+Detalhes de API, contrato de erro, regras de negócio e coleções `.http` estão no [README do BFF](bff-checkout/README.md). Os contratos dos microsserviços estão nos READMEs do [ms-produtos](ms-produtos/README.md), do [ms-meios-pagamento](ms-meios-pagamento/README.md) e do [ms-payment](ms-payment/README.md).
 
 ## Próximos passos
 
 - PostgreSQL no `ms-meios-pagamento`, implementando `PaymentMethodRepository`.
+- Chave de idempotência entre BFF e `ms-payment` (o `cartId`) e reconciliação dos carrinhos em `PROCESSING`, consultando o `ms-payment`.
 - Redis como cache do catálogo e Kafka para o evento de pagamento aprovado.
 - Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.
 - Métricas e painéis dos circuit breakers e do rate limit.

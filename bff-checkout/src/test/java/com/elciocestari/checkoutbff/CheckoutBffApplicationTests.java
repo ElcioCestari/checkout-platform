@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.elciocestari.checkoutbff.support.FakeMsMeiosPagamentoServer;
+import com.elciocestari.checkoutbff.support.FakeMsPaymentServer;
 import com.elciocestari.checkoutbff.support.FakeMsProdutosServer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,11 +27,13 @@ import org.springframework.test.web.servlet.MockMvc;
 class CheckoutBffApplicationTests {
     private static final FakeMsProdutosServer MS_PRODUTOS = FakeMsProdutosServer.start();
     private static final FakeMsMeiosPagamentoServer MS_MEIOS_PAGAMENTO = FakeMsMeiosPagamentoServer.start();
+    private static final FakeMsPaymentServer MS_PAYMENT = FakeMsPaymentServer.start();
 
     @DynamicPropertySource
     static void clientProperties(DynamicPropertyRegistry registry) {
         registry.add("clients.ms-produtos.base-url", MS_PRODUTOS::baseUrl);
         registry.add("clients.ms-meios-pagamento.base-url", MS_MEIOS_PAGAMENTO::baseUrl);
+        registry.add("clients.ms-payment.base-url", MS_PAYMENT::baseUrl);
     }
 
     @Autowired
