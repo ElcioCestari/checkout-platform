@@ -11,6 +11,7 @@ import com.elciocestari.checkoutbff.domain.exceptions.InvalidCheckoutException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentDeclinedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentMethodNotAvailableException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedException;
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.models.*;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
@@ -62,31 +63,57 @@ public class CheckoutService implements CheckoutUseCase {
                 .findFirst()
                 .orElseThrow(() -> new PaymentMethodNotAvailableException(cartId));
         PaymentCard card = sanitizeCard(cartId, paymentMethod, command.card());
-        if (!cartRepository.claimPayment(cartId)) {
-            throw new DuplicatePaymentException(cartId);
+        // Computed before the cart is reserved: a failure here has no side effect.
+        BigDecimal amount = cart.products().stream()
+                .map(Product::price)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        String currency = cart.products().getFirst().currency();
+
+        // A cart left PROCESSING with a persisted key (unknown outcome, approval not recorded) is a repetition of that
+        // same attempt: the same key is sent again and ms-payment answers with the original result instead of charging
+        // twice. Otherwise this is a new attempt, with a new key persisted together with the claim.
+        boolean repetition = cart.hasAttemptInProgress();
+        UUID attemptKey;
+        if (repetition) {
+            attemptKey = cart.paymentAttemptKey();
+        } else {
+            attemptKey = UUID.randomUUID();
+            if (!cartRepository.claimPayment(cartId, attemptKey)) {
+                throw new DuplicatePaymentException(cartId);
+            }
         }
 
-        boolean approved = false;
-        // Set when the payment service may have charged without confirming it: the cart must then stay PROCESSING.
-        boolean outcomeUnknown = false;
+        // The cart goes back to PENDING only when it is CERTAIN that nothing was charged. Safe by default: any other
+        // outcome (approved, timeout, 5xx, 409, no result, failure to record APPROVED, unexpected error) keeps it
+        // PROCESSING with its key, and the next checkout repeats the same attempt without charging twice.
+        boolean nothingCharged = false;
         try {
-            BigDecimal amount = cart.products().stream()
-                    .map(Product::price)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            String currency = cart.products().getFirst().currency();
             PaymentResult result;
             try {
-                result = paymentProcessor.processPayment(new PaymentOrder(cartId, paymentMethod, amount, currency, card));
-            } catch (PaymentNotConfirmedException exception) {
-                outcomeUnknown = true;
+                result = paymentProcessor.processPayment(
+                        new PaymentOrder(cartId, paymentMethod, amount, currency, card, attemptKey)
+                );
+            } catch (PaymentServiceUnavailableException exception) {
+                if (repetition) {
+                    // this request was not processed, but an earlier one with the same key may have been charged
+                    throw new PaymentNotConfirmedException(cartId, exception);
+                }
+                nothingCharged = true; // the only request of this attempt never reached ms-payment
                 throw exception;
             }
+            if (result == null) {
+                throw new PaymentNotConfirmedException(
+                        cartId, new IllegalStateException("Payment processor returned no result")
+                );
+            }
             if (!result.approved()) {
+                nothingCharged = true; // ms-payment answered for this key: declined
                 throw new PaymentDeclinedException(cartId);
             }
 
-            cartRepository.approvePayment(cartId);
-            approved = true;
+            // Charged: from here on nothing sets nothingCharged, so even if recording APPROVED fails (P1) the cart
+            // is not released.
+            cartRepository.approvePayment(cartId, attemptKey);
             Instant paidAt = result.processedAt();
             eventPublisher.publish(new PaymentApprovedEvent(cartId, amount, paidAt));
 
@@ -98,8 +125,8 @@ public class CheckoutService implements CheckoutUseCase {
                     cart.products()
             );
         } finally {
-            if (!approved && !outcomeUnknown) {
-                cartRepository.releasePayment(cartId);
+            if (nothingCharged) {
+                cartRepository.releasePayment(cartId, attemptKey);
             }
         }
     }

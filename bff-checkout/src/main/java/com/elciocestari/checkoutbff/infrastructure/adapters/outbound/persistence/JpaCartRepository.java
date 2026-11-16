@@ -39,34 +39,35 @@ public class JpaCartRepository implements CartRepositoryPort {
         return jpaRepository.findById(cartId).map(CartJpaEntity::toDomain);
     }
 
-    /**
-     * PENDING → PROCESSING. Only one of several concurrent checkouts of the same cart gets {@code true}.
-     */
     @Override
     @Transactional
-    public boolean claimPayment(UUID cartId) {
-        return jpaRepository.updateStatus(cartId, CartStatus.PENDING, CartStatus.PROCESSING) == 1;
+    public boolean claimPayment(UUID cartId, UUID attemptKey) {
+        return jpaRepository.claim(cartId, attemptKey) == 1;
     }
 
     @Override
     @Transactional
-    public void approvePayment(UUID cartId) {
-        updateStatus(cartId, CartStatus.PROCESSING, CartStatus.APPROVED);
-    }
-
-    @Override
-    @Transactional
-    public void releasePayment(UUID cartId) {
-        updateStatus(cartId, CartStatus.PROCESSING, CartStatus.PENDING);
-    }
-
-    private void updateStatus(UUID cartId, CartStatus expected, CartStatus next) {
-        if (jpaRepository.updateStatus(cartId, expected, next) == 1) {
+    public void approvePayment(UUID cartId, UUID attemptKey) {
+        if (jpaRepository.approve(cartId, attemptKey) == 1) {
             return;
+        }
+        Cart cart = jpaRepository.findById(cartId).map(CartJpaEntity::toDomain)
+                .orElseThrow(() -> new CartNotFoundException(cartId));
+        if (cart.status() == CartStatus.APPROVED && attemptKey.equals(cart.paymentAttemptKey())) {
+            return; // the same attempt was already approved (e.g. by a concurrent repetition)
+        }
+        throw new IllegalStateException("Invalid cart status transition");
+    }
+
+    @Override
+    @Transactional
+    public boolean releasePayment(UUID cartId, UUID attemptKey) {
+        if (jpaRepository.release(cartId, attemptKey) == 1) {
+            return true;
         }
         if (!jpaRepository.existsById(cartId)) {
             throw new CartNotFoundException(cartId);
         }
-        throw new IllegalStateException("Invalid cart status transition");
+        return false;
     }
 }

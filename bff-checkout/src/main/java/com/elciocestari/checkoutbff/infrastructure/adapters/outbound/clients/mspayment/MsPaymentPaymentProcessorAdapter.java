@@ -1,5 +1,6 @@
 package com.elciocestari.checkoutbff.infrastructure.adapters.outbound.clients.mspayment;
 
+import com.elciocestari.checkoutbff.domain.exceptions.PaymentAttemptConflictException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedException;
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
@@ -27,9 +28,15 @@ import org.springframework.web.client.RestClientException;
  *   unknown host, connect timeout, circuit open, 4xx rejection). The cart can be released.</li>
  *   <li>{@link PaymentNotConfirmedException}: the request may have been processed (read timeout, connection lost
  *   after sending, 5xx, empty or unknown answer). The cart must stay PROCESSING to avoid a second charge.</li>
+ *   <li>{@link PaymentAttemptConflictException}: 409, ms-payment refused the idempotency key without charging (attempt
+ *   still in progress, or key used with other data). The original attempt may have been charged.</li>
  * </ul>
+ * Every request carries the attempt's {@code Idempotency-Key}: repeating it never charges twice, and a repetition of
+ * an attempt already processed gets the original result (200).
  */
 public class MsPaymentPaymentProcessorAdapter implements PaymentProcessorPort {
+    static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+
     private final RestClient restClient;
 
     public MsPaymentPaymentProcessorAdapter(RestClient restClient) {
@@ -43,10 +50,16 @@ public class MsPaymentPaymentProcessorAdapter implements PaymentProcessorPort {
         try {
             response = restClient.post()
                     .uri("/payments")
+                    .header(IDEMPOTENCY_KEY, order.idempotencyKey().toString())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(MsPaymentPaymentRequest.from(order))
                     .retrieve()
                     .body(MsPaymentPaymentResponse.class);
+        } catch (HttpClientErrorException.Conflict conflict) {
+            PaymentAttemptConflictException.Reason reason = conflict.getResponseBodyAsString().contains("PAYMENT_IN_PROGRESS")
+                    ? PaymentAttemptConflictException.Reason.IN_PROGRESS
+                    : PaymentAttemptConflictException.Reason.DIFFERENT_PAYMENT_DATA;
+            throw new PaymentAttemptConflictException(order.cartId(), reason, conflict);
         } catch (HttpClientErrorException rejected) {
             throw new PaymentServiceUnavailableException(order.cartId(), rejected);
         } catch (ResourceAccessException exception) {

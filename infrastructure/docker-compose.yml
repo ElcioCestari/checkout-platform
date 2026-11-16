@@ -78,6 +78,8 @@ services:
       MS_PAYMENT_DB_URL: "jdbc:postgresql://postgres:5432/ms_payment"
       MS_PAYMENT_DB_USERNAME: ms_payment
       MS_PAYMENT_DB_PASSWORD: "${MS_PAYMENT_DB_PASSWORD:-ms_payment}"
+      # Latency of the simulated gateway (default none). Only to reproduce timeouts and concurrent requests locally.
+      PAYMENT_GATEWAY_SIMULATED_DELAY: "${PAYMENT_GATEWAY_SIMULATED_DELAY:-0ms}"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health/readiness"]
@@ -105,6 +107,7 @@ services:
       MS_PRODUTOS_URL: "http://ms-produtos:8081"
       MS_MEIOS_PAGAMENTO_URL: "http://ms-meios-pagamento:8082"
       MS_PAYMENT_URL: "http://ms-payment:8083"
+      MS_PAYMENT_READ_TIMEOUT: "${MS_PAYMENT_READ_TIMEOUT:-5s}"
       BFF_DB_URL: "jdbc:postgresql://postgres:5432/checkout_bff"
       BFF_DB_USERNAME: checkout_bff
       BFF_DB_PASSWORD: "${BFF_DB_PASSWORD:-checkout_bff}"

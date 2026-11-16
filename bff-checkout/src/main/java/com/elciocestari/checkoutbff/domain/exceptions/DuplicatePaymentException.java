@@ -10,6 +10,11 @@ public class DuplicatePaymentException extends RuntimeException {
         this.cartId = cartId;
     }
 
+    protected DuplicatePaymentException(UUID cartId, String message, Throwable cause) {
+        super(message, cause);
+        this.cartId = cartId;
+    }
+
     public UUID cartId() {
         return cartId;
     }

@@ -2,6 +2,9 @@ package com.elciocestari.checkoutbff;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -11,7 +14,14 @@ import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.support.FakeMsMeiosPagamentoServer;
 import com.elciocestari.checkoutbff.support.FakeMsPaymentServer;
 import com.elciocestari.checkoutbff.support.FakeMsProdutosServer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,6 +92,9 @@ class PaymentServiceIntegrationTest {
         assertFalse(MS_PAYMENT.lastRequest().contains("987"), "CVV must not be sent");
         assertFalse(MS_PAYMENT.lastRequest().contains("Ana Souza"), "holder name is not needed by ms-payment");
         assertEquals(CartStatus.APPROVED, cartStatus(cartId));
+        String key = MS_PAYMENT.lastIdempotencyKey();
+        assertEquals(attemptKey(cartId).toString(), key, "the key sent is the one persisted in the cart");
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(key));
     }
 
     @Test
@@ -94,10 +107,17 @@ class PaymentServiceIntegrationTest {
                 .andExpect(jsonPath("$.frontendError.code").value("P-1001"));
         assertEquals(CartStatus.PENDING, cartStatus(cartId));
 
+        String declinedKey = MS_PAYMENT.lastIdempotencyKey();
+        assertNull(attemptKey(cartId), "the declined attempt's key is cleared");
+
         checkout(cartId, "{\"name\":\"Pix\"}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.payment.lastDigits").value(org.hamcrest.Matchers.matchesPattern("PIX-[0-9A-F]{8}")));
         assertEquals(CartStatus.APPROVED, cartStatus(cartId));
+        String newKey = MS_PAYMENT.lastIdempotencyKey();
+        assertNotEquals(declinedKey, newKey, "a new legitimate attempt gets a new key");
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(declinedKey));
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(newKey));
     }
 
     @Test
@@ -126,16 +146,19 @@ class PaymentServiceIntegrationTest {
                 .andExpect(jsonPath("$.frontendError.primaryButton.label").isString());
         assertEquals(CartStatus.PROCESSING, cartStatus(cartId));
 
+        String key = MS_PAYMENT.lastIdempotencyKey();
+        assertEquals(attemptKey(cartId).toString(), key);
+
+        // repeating the checkout repeats the same attempt (same key): safe, ms-payment charges a key at most once
         MS_PAYMENT.mode(FakeMsPaymentServer.Mode.NORMAL);
-        int requestsBefore = MS_PAYMENT.requests();
-        checkout(cartId, "{\"name\":\"Pix\"}")
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DUPLICATE_PAYMENT"));
-        assertEquals(requestsBefore, MS_PAYMENT.requests(), "no second charge attempt");
+        checkout(cartId, "{\"name\":\"Pix\"}").andExpect(status().isOk());
+        assertEquals(key, MS_PAYMENT.lastIdempotencyKey());
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(key));
+        assertEquals(CartStatus.APPROVED, cartStatus(cartId));
     }
 
     @Test
-    void timeoutKeepsCartProcessing() throws Exception {
+    void timeoutKeepsCartProcessingAndTheRepetitionReusesTheKeyWithoutChargingTwice() throws Exception {
         String cartId = preCheckout("premium");
         MS_PAYMENT.mode(FakeMsPaymentServer.Mode.SLOW);
 
@@ -143,6 +166,69 @@ class PaymentServiceIntegrationTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.errorCode").value("PAYMENT_NOT_CONFIRMED"));
         assertEquals(CartStatus.PROCESSING, cartStatus(cartId));
+        String key = MS_PAYMENT.lastIdempotencyKey();
+        assertEquals(attemptKey(cartId).toString(), key);
+
+        // repeated while ms-payment is still processing the key: 409 in progress, nothing charged, cart kept
+        checkout(cartId, CREDIT_CARD.formatted("4111111111114242"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DUPLICATE_PAYMENT"));
+        assertEquals(CartStatus.PROCESSING, cartStatus(cartId));
+        assertEquals(key, MS_PAYMENT.lastIdempotencyKey());
+
+        // repeated after ms-payment recorded the result: the original approval is returned
+        Thread.sleep(MS_PAYMENT.slowMillis() + 500);
+        checkout(cartId, CREDIT_CARD.formatted("4111111111114242"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APROVADO"))
+                .andExpect(jsonPath("$.payment.lastDigits").value("4242"));
+        assertEquals(key, MS_PAYMENT.lastIdempotencyKey());
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(key), "the gateway ran once for the key");
+        assertEquals(CartStatus.APPROVED, cartStatus(cartId));
+    }
+
+    @Test
+    void repetitionUsesTheKeyPersistedInTheDatabaseAsAfterARestart() throws Exception {
+        // state left by a previous BFF process that died after sending the attempt: only the database knows the key
+        String cartId = preCheckout("premium");
+        UUID persistedKey = UUID.randomUUID();
+        assertTrue(cartRepository.claimPayment(UUID.fromString(cartId), persistedKey));
+
+        checkout(cartId, "{\"name\":\"Pix\"}").andExpect(status().isOk());
+
+        assertEquals(persistedKey.toString(), MS_PAYMENT.lastIdempotencyKey());
+        assertEquals(CartStatus.APPROVED, cartStatus(cartId));
+    }
+
+    @Test
+    void concurrentCheckoutsOfTheSameCartChargeOnce() throws Exception {
+        String cartId = preCheckout("premium");
+        MS_PAYMENT.mode(FakeMsPaymentServer.Mode.SLOW);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> statuses = new ArrayList<>();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 2; i++) {
+                statuses.add(executor.submit(() -> {
+                    start.await();
+                    return checkout(cartId, "{\"name\":\"Pix\"}").andReturn().getResponse().getStatus();
+                }));
+            }
+            start.countDown();
+            List<Integer> results = new ArrayList<>();
+            for (Future<Integer> status : statuses) {
+                results.add(status.get(10, TimeUnit.SECONDS));
+            }
+            // the read timeout (300ms) is shorter than the slow answer: the winner gets "not confirmed",
+            // the other one is rejected as duplicate (claim lost, or key already in progress)
+            assertTrue(results.contains(409), "one checkout must be rejected: " + results);
+        }
+        String key = attemptKey(cartId).toString();
+        Thread.sleep(MS_PAYMENT.slowMillis() + 500);
+        MS_PAYMENT.mode(FakeMsPaymentServer.Mode.NORMAL);
+        checkout(cartId, "{\"name\":\"Pix\"}").andExpect(status().isOk());
+        assertEquals(1, MS_PAYMENT.gatewayExecutions(key));
+        assertEquals(CartStatus.APPROVED, cartStatus(cartId));
     }
 
     @Test
@@ -160,6 +246,10 @@ class PaymentServiceIntegrationTest {
 
         MS_PAYMENT.mode(FakeMsPaymentServer.Mode.NORMAL);
         checkout(cartId, "{\"name\":\"Pix\"}").andExpect(status().isOk());
+    }
+
+    private UUID attemptKey(String cartId) {
+        return cartRepository.findById(UUID.fromString(cartId)).orElseThrow().paymentAttemptKey();
     }
 
     private CartStatus cartStatus(String cartId) {

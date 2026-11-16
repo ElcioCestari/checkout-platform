@@ -1,7 +1,10 @@
 package com.elciocestari.mspayment.controller;
 
 import com.elciocestari.mspayment.dto.ErrorResponse;
+import com.elciocestari.mspayment.exception.IdempotencyKeyConflictException;
 import com.elciocestari.mspayment.exception.InvalidPaymentRequestException;
+import com.elciocestari.mspayment.exception.PaymentInProgressException;
+import org.springframework.http.HttpHeaders;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -21,6 +24,23 @@ public class ApiExceptionHandler {
     public ResponseEntity<ErrorResponse> handleInvalidRequest(InvalidPaymentRequestException exception) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(new ErrorResponse("INVALID_REQUEST", exception.getMessage()));
+    }
+
+    @ExceptionHandler(IdempotencyKeyConflictException.class)
+    public ResponseEntity<ErrorResponse> handleIdempotencyKeyConflict(IdempotencyKeyConflictException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ErrorResponse("IDEMPOTENCY_KEY_CONFLICT", exception.getMessage()));
+    }
+
+    /**
+     * 409 + {@code Retry-After}: the attempt exists but has no result yet. Repeating the same request later returns
+     * the recorded result; the gateway is never called twice for the key.
+     */
+    @ExceptionHandler(PaymentInProgressException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentInProgress(PaymentInProgressException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .header(HttpHeaders.RETRY_AFTER, "1")
+                .body(new ErrorResponse("PAYMENT_IN_PROGRESS", exception.getMessage()));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

@@ -40,6 +40,9 @@ class CartJpaEntity {
     @Column(nullable = false)
     private CartStatus status;
 
+    @Column(name = "payment_attempt_key")
+    private UUID paymentAttemptKey;
+
     @ElementCollection
     @CollectionTable(name = "cart_product", joinColumns = @JoinColumn(name = "cart_id"))
     @OrderColumn(name = "position")
@@ -58,6 +61,7 @@ class CartJpaEntity {
         CartJpaEntity entity = new CartJpaEntity();
         entity.cartId = cart.cartId();
         entity.status = cart.status();
+        entity.paymentAttemptKey = cart.paymentAttemptKey();
         cart.products().forEach(product -> entity.products.add(new CartProduct(
                 product.slug(), product.name(), product.description(), product.price(), product.currency()
         )));
@@ -78,7 +82,8 @@ class CartJpaEntity {
                 paymentMethods.stream()
                         .map(method -> new PaymentMethod(method.name, method.type))
                         .toList(),
-                status
+                status,
+                paymentAttemptKey
         );
     }
 

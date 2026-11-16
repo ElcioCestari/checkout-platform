@@ -24,12 +24,16 @@ SERVER_PORT=9093 ./mvnw spring-boot:run
 | `MS_PAYMENT_DB_URL` | `jdbc:postgresql://localhost:5432/ms_payment` | URL JDBC |
 | `MS_PAYMENT_DB_USERNAME` | `ms_payment` | Usuário do banco |
 | `MS_PAYMENT_DB_PASSWORD` | `ms_payment` | Senha do banco (padrão só para desenvolvimento) |
+| `PAYMENT_GATEWAY_SIMULATED_DELAY` | `0ms` | Latência do gateway simulado, só para reproduzir timeout/concorrência localmente |
 
 Docker: `docker build -t ms-payment .` e rode com `MS_PAYMENT_DB_URL` apontando para um PostgreSQL alcançável pelo container. No compose isso já vem configurado.
 
 ## API
 
 ### `POST /payments`
+
+Header obrigatório: `Idempotency-Key: <uuid>`, gerado pelo BFF por tentativa de pagamento e repetido em toda
+repetição da mesma tentativa. O gateway é executado **no máximo uma vez por chave** (restrição UNIQUE no banco).
 
 Requisição (cartão):
 
@@ -48,7 +52,9 @@ No Pix, `method.type` é `PIX` e `card` não é enviado (ou vem `null`).
 - **Só os 4 últimos dígitos.** O número completo, o CVV, o titular e a validade não chegam a este serviço: o BFF valida o cartão e envia apenas o necessário para a simulação.
 - **Valor calculado pelo BFF.** `amount` e `currency` vêm do carrinho gravado no BFF, nunca do frontend.
 
-`201 Created`, tanto para aprovado quanto para recusado. A tentativa foi processada e registrada, e o resultado está em `status`:
+`201 Created`, tanto para aprovado quanto para recusado. A tentativa foi processada e registrada, e o resultado está em `status`.
+Repetir a mesma chave com os mesmos dados devolve `200 OK` com o header `Idempotent-Replayed: true` e exatamente o
+resultado gravado, sem chamar o gateway:
 
 ```json
 {
@@ -74,7 +80,9 @@ Erros seguem o formato `{code, message}`:
 
 | Código | HTTP | Quando |
 |---|---|---|
-| `INVALID_REQUEST` | 400 | Campo obrigatório ausente, `cartId` que não é UUID, valor ≤ 0, moeda inválida, tipo de meio desconhecido, cartão sem 4 dígitos ou cartão enviado no Pix, JSON malformado |
+| `IDEMPOTENCY_KEY_CONFLICT` | 409 | A chave já foi usada com outros dados (carrinho, valor, moeda, meio ou últimos dígitos). O gateway não é chamado |
+| `PAYMENT_IN_PROGRESS` | 409 | A chave ainda está sendo processada por outra requisição (header `Retry-After: 1`). O gateway não é chamado; repetir depois devolve o resultado |
+| `INVALID_REQUEST` | 400 | `Idempotency-Key` ausente ou que não é UUID, campo obrigatório ausente, `cartId` que não é UUID, valor ≤ 0, moeda inválida, tipo de meio desconhecido, cartão sem 4 dígitos ou cartão enviado no Pix, JSON malformado |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | `Content-Type` diferente de `application/json` |
 | `RESOURCE_NOT_FOUND` | 404 | Rota inexistente |
 | `METHOD_NOT_ALLOWED` | 405 | Método HTTP não suportado |

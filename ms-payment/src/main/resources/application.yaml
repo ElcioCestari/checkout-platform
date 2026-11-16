@@ -27,3 +27,8 @@ management:
       group:
         readiness:
           include: readinessState,db # payments cannot be recorded without the database
+
+payment:
+  gateway:
+    # Latency added to each simulated charge (0 = none). Only to reproduce timeouts/concurrency locally.
+    simulated-delay: ${PAYMENT_GATEWAY_SIMULATED_DELAY:0ms}

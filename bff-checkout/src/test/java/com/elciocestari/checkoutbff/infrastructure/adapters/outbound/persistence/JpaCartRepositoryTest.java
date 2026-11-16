@@ -2,6 +2,7 @@ package com.elciocestari.checkoutbff.infrastructure.adapters.outbound.persistenc
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,42 +63,95 @@ class JpaCartRepositoryTest {
     @Test
     void claimApproveAndRejectSecondClaim() {
         UUID cartId = newPendingCart();
+        UUID key = UUID.randomUUID();
 
-        assertTrue(repository.claimPayment(cartId));
+        assertTrue(repository.claimPayment(cartId, key));
         assertEquals(CartStatus.PROCESSING, status(cartId));
 
-        repository.approvePayment(cartId);
+        repository.approvePayment(cartId, key);
         assertEquals(CartStatus.APPROVED, status(cartId));
-        assertFalse(repository.claimPayment(cartId));
+        assertEquals(key, attemptKey(cartId));
+        assertFalse(repository.claimPayment(cartId, UUID.randomUUID()));
+        assertEquals(key, attemptKey(cartId), "a rejected claim does not overwrite the key");
     }
 
     @Test
-    void releaseReturnsCartToPendingSoItCanBeClaimedAgain() {
+    void claimPersistsTheAttemptKeySoItCanBeRecoveredLater() {
         UUID cartId = newPendingCart();
-        repository.claimPayment(cartId);
+        UUID key = UUID.randomUUID();
 
-        repository.releasePayment(cartId);
+        repository.claimPayment(cartId, key);
+
+        // a fresh read from PostgreSQL, as after a BFF restart: the key is not kept in memory
+        Cart reloaded = repository.findById(cartId).orElseThrow();
+        assertEquals(CartStatus.PROCESSING, reloaded.status());
+        assertEquals(key, reloaded.paymentAttemptKey());
+        assertTrue(reloaded.hasAttemptInProgress());
+    }
+
+    @Test
+    void releaseReturnsCartToPendingAndClearsTheKeySoTheNextAttemptGetsANewOne() {
+        UUID cartId = newPendingCart();
+        UUID first = UUID.randomUUID();
+        repository.claimPayment(cartId, first);
+
+        assertTrue(repository.releasePayment(cartId, first));
 
         assertEquals(CartStatus.PENDING, status(cartId));
-        assertTrue(repository.claimPayment(cartId));
+        assertNull(attemptKey(cartId));
+        UUID second = UUID.randomUUID();
+        assertTrue(repository.claimPayment(cartId, second));
+        assertEquals(second, attemptKey(cartId));
+    }
+
+    @Test
+    void staleReleaseNeverReleasesAnotherAttempt() {
+        UUID cartId = newPendingCart();
+        UUID first = UUID.randomUUID();
+        repository.claimPayment(cartId, first);
+        repository.releasePayment(cartId, first);
+        UUID second = UUID.randomUUID();
+        repository.claimPayment(cartId, second);
+
+        assertFalse(repository.releasePayment(cartId, first));
+
+        assertEquals(CartStatus.PROCESSING, status(cartId));
+        assertEquals(second, attemptKey(cartId));
+    }
+
+    @Test
+    void approvingTheSameAttemptTwiceIsIdempotent() {
+        UUID cartId = newPendingCart();
+        UUID key = UUID.randomUUID();
+        repository.claimPayment(cartId, key);
+        repository.approvePayment(cartId, key);
+
+        repository.approvePayment(cartId, key);
+
+        assertEquals(CartStatus.APPROVED, status(cartId));
     }
 
     @Test
     void invalidTransitionsAreRejected() {
         UUID cartId = newPendingCart();
 
-        assertThrows(IllegalStateException.class, () -> repository.approvePayment(cartId));
-        assertThrows(IllegalStateException.class, () -> repository.releasePayment(cartId));
+        assertThrows(IllegalStateException.class, () -> repository.approvePayment(cartId, UUID.randomUUID()));
+        assertFalse(repository.releasePayment(cartId, UUID.randomUUID()));
         assertEquals(CartStatus.PENDING, status(cartId));
+
+        UUID key = UUID.randomUUID();
+        repository.claimPayment(cartId, key);
+        assertThrows(IllegalStateException.class, () -> repository.approvePayment(cartId, UUID.randomUUID()));
+        assertEquals(CartStatus.PROCESSING, status(cartId));
     }
 
     @Test
     void unknownCartCannotBeClaimedOrApproved() {
         UUID unknown = UUID.randomUUID();
 
-        assertFalse(repository.claimPayment(unknown));
-        assertThrows(CartNotFoundException.class, () -> repository.approvePayment(unknown));
-        assertThrows(CartNotFoundException.class, () -> repository.releasePayment(unknown));
+        assertFalse(repository.claimPayment(unknown, UUID.randomUUID()));
+        assertThrows(CartNotFoundException.class, () -> repository.approvePayment(unknown, UUID.randomUUID()));
+        assertThrows(CartNotFoundException.class, () -> repository.releasePayment(unknown, UUID.randomUUID()));
     }
 
     @Test
@@ -110,7 +164,7 @@ class JpaCartRepositoryTest {
         try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
             Callable<Boolean> claim = () -> {
                 start.await();
-                return repository.claimPayment(cartId);
+                return repository.claimPayment(cartId, UUID.randomUUID());
             };
             for (int i = 0; i < threads; i++) {
                 results.add(executor.submit(claim));
@@ -132,6 +186,10 @@ class JpaCartRepositoryTest {
         Cart cart = new Cart(UUID.randomUUID(), List.of(PREMIUM), PAYMENT_METHODS, CartStatus.PENDING);
         repository.save(cart);
         return cart.cartId();
+    }
+
+    private UUID attemptKey(UUID cartId) {
+        return repository.findById(cartId).orElseThrow().paymentAttemptKey();
     }
 
     private CartStatus status(UUID cartId) {

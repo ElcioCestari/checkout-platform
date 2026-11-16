@@ -9,9 +9,23 @@ public interface CartRepositoryPort {
 
     Optional<Cart> findById(UUID cartId);
 
-    boolean claimPayment(UUID cartId);
+    /**
+     * PENDING → PROCESSING, recording {@code attemptKey} in the same atomic update. Among concurrent claims of the
+     * same cart only one gets {@code true}.
+     */
+    boolean claimPayment(UUID cartId, UUID attemptKey);
 
-    void approvePayment(UUID cartId);
+    /**
+     * PROCESSING → APPROVED for the attempt {@code attemptKey}. Idempotent: no-op if that attempt is already
+     * approved.
+     */
+    void approvePayment(UUID cartId, UUID attemptKey);
 
-    void releasePayment(UUID cartId);
+    /**
+     * PROCESSING → PENDING, clearing the key, only while the cart still holds {@code attemptKey}.
+     *
+     * @return {@code false} if the cart no longer holds that attempt (already released, or claimed again): nothing
+     * is changed, so a stale request can never release someone else's attempt
+     */
+    boolean releasePayment(UUID cartId, UUID attemptKey);
 }
