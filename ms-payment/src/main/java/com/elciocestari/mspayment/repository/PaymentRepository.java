@@ -19,6 +19,10 @@ public interface PaymentRepository {
 
     Optional<Payment> findByIdempotencyKey(UUID idempotencyKey);
 
-    /** Records the gateway result of an attempt still {@code PROCESSING}. */
+    /**
+     * Records the gateway result of an attempt still {@code PROCESSING} and, in the same transaction, the
+     * {@code PaymentResultEvent} that announces it (transactional outbox). Called once per attempt: a replayed
+     * request does not complete it again, so it never produces a second event.
+     */
     void complete(Payment completed);
 }

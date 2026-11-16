@@ -9,6 +9,17 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate # the schema is owned by Flyway (db/migration); Hibernate only checks it
+  # Payment results are published to RabbitMQ through the outbox (payment_outbox table)
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    # an event is marked published only after the broker confirms it and routed it to a queue
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
 
 server:
   port: ${SERVER_PORT:8083}
@@ -27,8 +38,19 @@ management:
       group:
         readiness:
           include: readinessState,db # payments cannot be recorded without the database
+  health:
+    rabbit:
+      # Payments are accepted without the broker (the outbox keeps the events), so it does not make the service
+      # unhealthy or unready.
+      enabled: false
 
 payment:
   gateway:
     # Latency added to each simulated charge (0 = none). Only to reproduce timeouts/concurrency locally.
     simulated-delay: ${PAYMENT_GATEWAY_SIMULATED_DELAY:0ms}
+  outbox:
+    publisher:
+      enabled: ${PAYMENT_OUTBOX_PUBLISHER_ENABLED:true}
+      interval: ${PAYMENT_OUTBOX_PUBLISHER_INTERVAL:500ms}
+      batch-size: 50
+      confirm-timeout: 5s

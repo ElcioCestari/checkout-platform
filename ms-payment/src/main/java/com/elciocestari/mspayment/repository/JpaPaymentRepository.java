@@ -1,6 +1,8 @@
 package com.elciocestari.mspayment.repository;
 
 import com.elciocestari.mspayment.entity.Payment;
+import com.elciocestari.mspayment.messaging.PaymentOutbox;
+import com.elciocestari.mspayment.messaging.PaymentResultEvent;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
@@ -15,9 +17,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class JpaPaymentRepository implements PaymentRepository {
     private final PaymentJpaRepository jpaRepository;
+    private final PaymentOutbox outbox;
 
-    JpaPaymentRepository(PaymentJpaRepository jpaRepository) {
+    JpaPaymentRepository(PaymentJpaRepository jpaRepository, PaymentOutbox outbox) {
         this.jpaRepository = jpaRepository;
+        this.outbox = outbox;
     }
 
     @Override
@@ -50,5 +54,7 @@ public class JpaPaymentRepository implements PaymentRepository {
         if (updated != 1) {
             throw new IllegalStateException("Payment attempt is not PROCESSING: " + completed.idempotencyKey());
         }
+        // same transaction: the result is never recorded without the event that announces it, nor the other way
+        outbox.add(PaymentResultEvent.of(completed));
     }
 }

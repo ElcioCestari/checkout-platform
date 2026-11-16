@@ -42,7 +42,8 @@ class PaymentRestartTest {
     }
 
     private static ConfigurableApplicationContext start() {
-        return new SpringApplicationBuilder(MsPaymentApplication.class).properties("server.port=0").run();
+        // command-line argument: it overrides server.port of application.yaml (default properties would not)
+        return new SpringApplicationBuilder(MsPaymentApplication.class).run("--server.port=0");
     }
 
     private static ResponseEntity<String> pay(ConfigurableApplicationContext instance, String key, String body) {

@@ -15,7 +15,7 @@ docker compose -f infrastructure/docker-compose.yml up -d postgres
 ```bash
 ./mvnw spring-boot:run          # porta 8083
 SERVER_PORT=9093 ./mvnw spring-boot:run
-./mvnw test                     # precisa do Docker (PostgreSQL via Testcontainers)
+./mvnw test                     # precisa do Docker (PostgreSQL e RabbitMQ via Testcontainers)
 ```
 
 | Variável | Padrão | Uso |
@@ -25,6 +25,12 @@ SERVER_PORT=9093 ./mvnw spring-boot:run
 | `MS_PAYMENT_DB_USERNAME` | `ms_payment` | Usuário do banco |
 | `MS_PAYMENT_DB_PASSWORD` | `ms_payment` | Senha do banco (padrão só para desenvolvimento) |
 | `PAYMENT_GATEWAY_SIMULATED_DELAY` | `0ms` | Latência do gateway simulado, só para reproduzir timeout/concorrência localmente |
+| `RABBITMQ_HOST` / `RABBITMQ_PORT` | `localhost` / `5672` | Broker onde os resultados são publicados |
+| `RABBITMQ_USERNAME` / `RABBITMQ_PASSWORD` | `guest` / `guest` | Credenciais do broker (no compose: `checkout` / `checkout`) |
+| `PAYMENT_OUTBOX_PUBLISHER_ENABLED` | `true` | Liga o envio da outbox ao broker nesta instância |
+| `PAYMENT_OUTBOX_PUBLISHER_INTERVAL` | `500ms` | Intervalo entre duas leituras da outbox |
+
+O RabbitMQ é opcional para subir e para aceitar pagamentos: sem ele, os eventos ficam na outbox e são enviados quando ele voltar.
 
 Docker: `docker build -t ms-payment .` e rode com `MS_PAYMENT_DB_URL` apontando para um PostgreSQL alcançável pelo container. No compose isso já vem configurado.
 
@@ -88,15 +94,46 @@ Erros seguem o formato `{code, message}`:
 | `METHOD_NOT_ALLOWED` | 405 | Método HTTP não suportado |
 | `UNEXPECTED_ERROR` | 500 | Falha inesperada (o detalhe vai só para o log) |
 
+## Eventos (RabbitMQ)
+
+Cada tentativa concluída gera **um** evento, publicado na exchange `payments` (tipo `topic`, durável):
+
+| Routing key | `eventType` | Quando |
+|---|---|---|
+| `payment.approved` | `PaymentApproved` | Gateway aprovou |
+| `payment.declined` | `PaymentDeclined` | Gateway recusou |
+
+```json
+{
+  "eventId": "5d0c...",
+  "eventType": "PaymentApproved",
+  "paymentId": "9b1c...",
+  "cartId": "3f2a1b4c-...",
+  "idempotencyKey": "e341...",
+  "status": "APPROVED",
+  "amount": 39.90,
+  "currency": "BRL",
+  "processedAt": "2026-11-15T12:00:00.123456Z"
+}
+```
+
+- **Sem dados de cartão:** nem os 4 últimos dígitos vão no evento. Quem consome identifica a tentativa pela `idempotencyKey`.
+- **Transactional outbox:** o evento é gravado na tabela `payment_outbox` **na mesma transação** que grava o resultado. Ou existem os dois, ou nenhum: se a gravação do evento falhar, o resultado também não é gravado. Uma requisição repetida (replay) não gera outro evento.
+- **Publicação:** o `OutboxPublisher` lê os pendentes a cada `PAYMENT_OUTBOX_PUBLISHER_INTERVAL`, do mais antigo para o mais novo (JPA com `PESSIMISTIC_WRITE` e lock timeout `-2`, que o Hibernate gera como `FOR NO KEY UPDATE SKIP LOCKED`; assim várias instâncias não enviam a mesma linha ao mesmo tempo). O evento só é marcado `published_at` depois que o broker **confirma** (*publisher confirms*) e o **entrega a pelo menos uma fila** (`mandatory`). Sem confirmação, ele fica pendente e é reenviado na próxima rodada, mantendo a ordem.
+- **Entrega *at-least-once*:** o mesmo evento pode chegar mais de uma vez (ex.: o serviço cai depois da confirmação e antes de marcar). `message-id` = `eventId`, e quem consome deve ser idempotente (o BFF é, pela chave).
+- **Broker fora do ar:** os pagamentos continuam sendo aceitos e os eventos acumulam na outbox. O publicador registra um aviso por queda (não um por rodada) e outro quando volta.
+- **Topologia:** este serviço declara só a exchange. Filas e bindings são de cada consumidor (o BFF declara `bff.payment-results` e a sua DLQ).
+
 ## Banco de dados
 
 - **Tabela `payment`:** uma linha por tentativa, aprovada ou recusada. Guarda `payment_id`, `cart_id`, meio (`method_name`, `method_type`), `amount`, `currency`, `status`, `card_last_digits` ou `pix_code`, e `processed_at`. Número completo e CVV não existem no esquema.
 - **`cart_id` não é único:** um carrinho pode ter uma tentativa recusada seguida de uma aprovada. Há um índice por `cart_id`.
-- **Esquema:** vem do Flyway (`V1__create_payment_table.sql`); o Hibernate só valida (`ddl-auto: validate`).
+- **Tabela `payment_outbox`:** um evento por tentativa concluída (`UNIQUE (payment_id)`), com `event_type`, `routing_key`, `payload` (JSONB), `created_at` e `published_at` (nulo enquanto pendente; índice parcial nos pendentes). As linhas publicadas ficam na tabela.
+- **Esquema:** vem do Flyway (`V1__create_payment_table.sql`, `V2__add_payment_idempotency.sql`, `V3__create_payment_outbox.sql`); o Hibernate só valida (`ddl-auto: validate`).
 
 ## Health check
 
-Só o endpoint `health` do Actuator é exposto, sem detalhes. A readiness inclui o banco (`readinessState,db`): sem o PostgreSQL, ela vai para `DOWN` (503) e a liveness continua `UP`.
+Só o endpoint `health` do Actuator é exposto, sem detalhes. A readiness inclui o banco (`readinessState,db`): sem o PostgreSQL, ela vai para `DOWN` (503) e a liveness continua `UP`. O RabbitMQ não entra no health nem na readiness (`management.health.rabbit.enabled: false`), porque os pagamentos são aceitos sem ele.
 
 ```bash
 curl -s http://localhost:8083/actuator/health/readiness  # {"status":"UP"}
@@ -110,6 +147,7 @@ src/main/java/com/elciocestari/mspayment
 ├── service/      # PaymentService (processa e registra), PaymentCommand (regras da requisição)
 ├── gateway/      # SimulatedPaymentGateway (recusa do final 0002, código Pix)
 ├── repository/   # PaymentRepository (interface) + JpaPaymentRepository, PaymentJpaEntity, PaymentJpaRepository
+├── messaging/    # PaymentResultEvent, PaymentOutbox (+ PaymentOutboxJpaEntity, PaymentOutboxJpaRepository), OutboxPublisher, exchange
 ├── dto/          # PaymentRequest, PaymentResponse, ErrorResponse (contrato HTTP)
 ├── entity/       # Payment, PaymentStatus, PaymentMethodType (modelo interno)
 ├── exception/    # InvalidPaymentRequestException
@@ -125,8 +163,14 @@ src/main/java/com/elciocestari/mspayment
 | `PaymentServiceTest` | Unitário (repositório simulado) | Pagamento aprovado e recusado registrados, Pix com código, horário do processamento |
 | `PaymentControllerTest` | Integração (`@SpringBootTest` + MockMvc + PostgreSQL via Testcontainers) | 201 aprovado e gravado sem dados de cartão, recusa do `0002` gravada, Pix, 400 para requisição inválida e JSON malformado, 404 e 405 |
 | `HealthEndpointTest` | Integração | Health, liveness e readiness `UP` sem detalhes; demais endpoints do Actuator não expostos |
+| `PaymentConcurrencyTest`, `PaymentRestartTest` | Integração (HTTP real + PostgreSQL) | Requisições simultâneas com a mesma chave executam o gateway uma vez; resultado devolvido por outra instância depois de um restart |
+| `PaymentOutboxTest` | Integração (PostgreSQL) | Aprovado e recusado gravam um evento pendente com a routing key certa, sem dados de cartão; replay não grava outro evento |
+| `PaymentOutboxAtomicityTest` | Integração (PostgreSQL) | Se o evento não puder ser gravado, o resultado também não é (tentativa continua `PROCESSING`) |
+| `PaymentOutboxLockTest` | Integração (PostgreSQL) | Dois publicadores ao mesmo tempo: o segundo não espera nem recebe os eventos travados pelo primeiro (`SKIP LOCKED`) |
+| `OutboxPublisherTest` | Integração (RabbitMQ e PostgreSQL via Testcontainers) | Evento publicado com confirmação, `message-id` = `eventId` e marcado como publicado; evento que nenhuma fila recebe continua pendente até existir uma fila |
 
 ## Limitações
 
-- **Sem idempotência.** Duas requisições iguais geram duas cobranças. O BFF evita isso reservando o carrinho antes de chamar este serviço, mas o serviço em si não protege.
-- **Sem consulta de pagamento.** Não há endpoint para o BFF perguntar "o pagamento deste carrinho foi aprovado?". Isso seria a base para reconciliar os carrinhos que ficam em `PROCESSING` no BFF depois de um timeout.
+- **Queda durante a chamada ao gateway:** a tentativa fica `PROCESSING` e não há resultado para publicar. Uma repetição com a mesma chave recebe `409 PAYMENT_IN_PROGRESS`. Resolver exigiria consultar o gateway real, que aqui é simulado.
+- **Sem consulta de pagamento:** não há endpoint `GET` para o resultado; quem precisa dele recebe pelo evento ou repetindo o `POST` com a mesma chave.
+- **Outbox sem limpeza:** as linhas publicadas ficam na tabela. Em produção, uma rotina apagaria as antigas.
