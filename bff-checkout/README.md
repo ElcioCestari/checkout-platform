@@ -48,6 +48,8 @@ O BFF precisa do **PostgreSQL** (banco `checkout_bff`) para subir: o Flyway cria
 
 O pré-checkout depende do `ms-produtos` e do `ms-meios-pagamento`. Sem eles, o BFF sobe normalmente, mas o pré-checkout devolve `503 PRODUCT_CATALOG_UNAVAILABLE` ou `503 PAYMENT_METHODS_UNAVAILABLE`. O checkout não consulta o `ms-meios-pagamento`: usa os meios registrados no carrinho.
 
+O **RabbitMQ** é opcional para subir: sem ele, o checkout funciona normalmente e só a [reconciliação por eventos](#reconciliação-de-pagamentos-por-eventos-rabbitmq) fica parada até o broker voltar. Para rodar localmente com ele: `docker compose -f infrastructure/docker-compose.yml up -d postgres rabbitmq` e `RABBITMQ_USERNAME=checkout RABBITMQ_PASSWORD=checkout`.
+
 ### Localmente
 
 ```bash
@@ -76,12 +78,16 @@ MS_PRODUTOS_URL=http://localhost:9091 MS_MEIOS_PAGAMENTO_URL=http://localhost:90
 | `BFF_DB_URL` | `jdbc:postgresql://localhost:5432/checkout_bff` | URL JDBC do banco do BFF |
 | `BFF_DB_USERNAME` | `checkout_bff` | Usuário do banco |
 | `BFF_DB_PASSWORD` | `checkout_bff` | Senha do banco (padrão só para desenvolvimento) |
+| `RABBITMQ_HOST` / `RABBITMQ_PORT` | `localhost` / `5672` | Broker dos resultados de pagamento |
+| `RABBITMQ_USERNAME` / `RABBITMQ_PASSWORD` | `guest` / `guest` | Credenciais do broker (no compose: `checkout` / `checkout`) |
+| `PAYMENT_RESULTS_MAX_RETRIES` | `4` | Novas tentativas de um evento que falhou (ex.: banco fora do ar) antes de ir para a DLQ |
+| `PAYMENT_RESULTS_RETRY_INTERVAL` | `1s` | Espera antes da primeira nova tentativa (dobra a cada tentativa, até 10s) |
 
 Circuit breaker e rate limit têm variáveis próprias, descritas em [Resiliência](#resiliência).
 
 ### Com Docker Compose
 
-O compose fica em `infrastructure/` e sobe o BFF junto com o PostgreSQL, o `ms-produtos` e o `ms-meios-pagamento`. Veja o [README da raiz](../README.md#executando-as-três-aplicações-juntas).
+O compose fica em `infrastructure/` e sobe o BFF junto com o PostgreSQL, o RabbitMQ, o `ms-produtos`, o `ms-meios-pagamento` e o `ms-payment`. Veja o [README da raiz](../README.md#executando-as-três-aplicações-juntas).
 
 ### Com Docker (sem Compose)
 
@@ -107,7 +113,7 @@ Sobre a imagem:
 ### Testes automatizados
 
 ```bash
-./mvnw test
+./mvnw test   # precisa do Docker (PostgreSQL e RabbitMQ via Testcontainers)
 ```
 
 | Suíte | Tipo | O que cobre |
@@ -124,6 +130,8 @@ Sobre a imagem:
 | `RateLimitIntegrationTest` | Integração (proxy real do `@RateLimiter`) | Requisições dentro do limite, 429 no contrato de erro, requisição bloqueada não processa o checkout, outros endpoints não afetados. Cada teste sobe um contexto novo, porque o limite é compartilhado |
 | `JpaCartRepositoryTest` | Integração (PostgreSQL via Testcontainers) | Gravação e leitura do carrinho mantendo a ordem e produtos repetidos, transições `PENDING → PROCESSING → APPROVED` e liberação para `PENDING`, transições inválidas, carrinho inexistente e **10 claims simultâneos do mesmo carrinho com só um vencedor** |
 | `HealthEndpointTest` | Integração | Health, liveness e readiness `UP` mesmo com os microsserviços fora do ar, sem detalhes, demais endpoints do Actuator não expostos |
+| `PaymentReconciliationServiceTest` | Unitário (repositório em memória) | Resultado aprovado conclui o carrinho que espera aquela tentativa; repetido ou já aprovado pelo checkout não muda nada; aprovado de outra tentativa é sinalizado sem alterar o carrinho; recusado libera só a tentativa atual; carrinho inexistente |
+| `PaymentResultReconciliationIntegrationTest` | Integração (RabbitMQ e PostgreSQL via Testcontainers) | **Timeout no checkout concluído pelo evento sem nova tentativa do usuário**; evento depois da resposta HTTP e evento duplicado não mudam nada; recusa libera o carrinho; payload inválido e carrinho inexistente vão para a DLQ sem retry; falha temporária é repetida; falha persistente vai para a DLQ depois dos retries |
 
 ### Chamadas manuais com arquivos `.http`
 
@@ -333,7 +341,7 @@ No **Pix**, `payment.lastDigits` traz o código Pix simulado (ex.: `PIX-3F9A1C2B
 | `PAYMENT_METHODS_UNAVAILABLE` | 503 | BLOCK | P-1012 | `ms-meios-pagamento` fora do ar, com timeout, respondendo erro, payload vazio ou circuito aberto |
 | `TOO_MANY_REQUESTS` | 429 | BLOCK | P-1013 | Limite de requisições do checkout excedido |
 | `PAYMENT_SERVICE_UNAVAILABLE` | 503 | BLOCK | P-1014 | `ms-payment` inacessível (conexão recusada, timeout de conexão, circuito aberto) ou rejeitou a requisição (4xx). O pagamento **certamente não foi processado**: o carrinho volta para `PENDING` e o usuário pode tentar de novo |
-| `PAYMENT_NOT_CONFIRMED` | 503 | BLOCK | P-1015 | A requisição chegou ao `ms-payment`, mas não houve resposta válida (timeout de leitura, 5xx, resposta vazia). O pagamento **pode ter sido processado**: o carrinho fica em `PROCESSING` e novas tentativas recebem `DUPLICATE_PAYMENT`, evitando cobrança dupla |
+| `PAYMENT_NOT_CONFIRMED` | 503 | BLOCK | P-1015 | A requisição chegou ao `ms-payment`, mas não houve resposta válida (timeout de leitura, 5xx, resposta vazia). O pagamento **pode ter sido processado**: o carrinho fica em `PROCESSING` até o evento do resultado chegar do `ms-payment`, e uma nova tentativa reenvia a mesma chave, evitando cobrança dupla |
 | `UNEXPECTED_ERROR` | 500 | BLOCK | P-1999 | Falha inesperada (o detalhe vai só para o log) |
 
 ---
@@ -375,19 +383,20 @@ src/main/java/com/elciocestari/checkoutbff
 │                               #   ProductCatalogPort, PaymentMethodsPort,
 │                               #   PaymentProcessorPort, CartRepositoryPort
 ├── application/                # Casos de uso (Java puro)
-│   ├── ports/inbound/          # Contratos de entrada: CheckoutUseCase, PreCheckoutUseCase
-│   ├── command/                # Intenções de execução: CheckoutCommand, PreCheckoutCommand, CardInput
-│   ├── result/                 # Saídas dos casos de uso: CheckoutResult, PreCheckoutResult
-│   └── usecase/                # CheckoutService, PreCheckoutService
+│   ├── ports/inbound/          # Contratos de entrada: CheckoutUseCase, PreCheckoutUseCase, ReconcilePaymentUseCase
+│   ├── command/                # Intenções de execução: CheckoutCommand, PreCheckoutCommand, CardInput, PaymentResultCommand
+│   ├── result/                 # Saídas dos casos de uso: CheckoutResult, PreCheckoutResult, ReconciliationOutcome
+│   └── usecase/                # CheckoutService, PreCheckoutService, PaymentReconciliationService
 └── infrastructure/             # Spring e detalhes técnicos
     ├── adapters/inbound/rest/  # Controller, DTOs HTTP, GlobalExceptionHandler
+    ├── adapters/inbound/messaging/ # Consumidor dos resultados de pagamento do ms-payment (RabbitMQ)
     ├── adapters/outbound/
     │   ├── clients/
     │   │   ├── mspayment/      # Cliente HTTP do ms-payment (adapter, DTOs, propriedades)
     │   │   ├── msprodutos/     # Cliente HTTP do ms-produtos (adapter, DTO, propriedades)
     │   │   └── msmeiospagamento/ # Cliente HTTP do ms-meios-pagamento (adapter, DTO, propriedades)
     │   └── persistence/        # Carrinhos no PostgreSQL (JpaCartRepository, entidade e repositório Spring Data)
-    └── config/                 # Casos de uso como beans, clientes HTTP, Clock, TraceIdFilter
+    └── config/                 # Casos de uso como beans, clientes HTTP, topologia RabbitMQ, Clock, TraceIdFilter
 ```
 
 Responsabilidades por tipo de objeto:
@@ -449,6 +458,7 @@ curl -s http://localhost:8080/actuator/health/readiness
 - `show-details` e `show-components` estão em `never`: a resposta traz só o `status`, sem nomes de componentes, versões ou detalhes de infraestrutura.
 - **Liveness não depende de nenhum serviço externo.** Se dependesse, uma queda do `ms-produtos` faria o orquestrador reiniciar o BFF sem motivo.
 - **Readiness não inclui os microsserviços.** Sem o `ms-payment`, o pré-checkout continua funcionando; sem o `ms-produtos` ou o `ms-meios-pagamento`, o checkout de carrinhos já criados continua funcionando, porque os meios ficam no carrinho. Tirar o BFF do tráfego por causa de um microsserviço bloquearia operações que funcionariam. A falha de dependência é tratada por requisição, com 503 e circuit breaker.
+- **Readiness e health não incluem o RabbitMQ** (`management.health.rabbit.enabled: false`). O checkout não depende do broker: sem ele, só a reconciliação por eventos fica parada, e as mensagens esperam na fila (ou na outbox do `ms-payment`) até ele voltar.
 - **Readiness inclui o banco do BFF** (`readinessState,db`). Os carrinhos ficam no PostgreSQL, então sem ele nem o pré-checkout nem o checkout funcionam. Com o banco fora do ar, a readiness vai para `DOWN` (503), mas a liveness continua `UP`: o container não é reiniciado e volta a ficar pronto quando o banco retorna.
 
 ### Circuit breaker (Resilience4j)
@@ -557,19 +567,45 @@ HTTP/1.1 429
 
 - **Carrinhos no PostgreSQL**: `JpaCartRepository` implementa `CartRepositoryPort` com Spring Data JPA, e o esquema vem das migrations do Flyway (`db/migration`). Os produtos ficam copiados no carrinho no momento do pré-checkout, sem chave estrangeira para o catálogo, que está em outro banco. A posição de cada item é guardada, então a ordem é mantida e o mesmo produto pode aparecer mais de uma vez. Só o **status** do pagamento é persistido: meio escolhido, data e últimos dígitos aparecem só na resposta. Número completo e CVV nunca são gravados.
 - **Concorrência no checkout**: `claimPayment` é um único `UPDATE ... WHERE status = 'PENDING'`. O PostgreSQL bloqueia a linha, então entre checkouts simultâneos do mesmo carrinho só um muda o status e os demais recebem `DUPLICATE_PAYMENT`. Cada operação do repositório é uma transação curta. O caso de uso **não** é transacional de propósito: nenhuma transação fica aberta durante a chamada ao `ms-payment`, e o claim já está gravado e visível para as outras requisições antes do pagamento.
-- **Carrinho preso em `PROCESSING`**: se o BFF cair entre o claim e a aprovação ou liberação, o carrinho fica em `PROCESSING` e novas tentativas recebem `DUPLICATE_PAYMENT`. Antes isso sumia com o restart, porque tudo ficava em memória. Não há rotina de recuperação nesta etapa.
+- **Carrinho em `PROCESSING` com resultado desconhecido** (timeout, queda do BFF, falha ao gravar a aprovação): é concluído pelo evento de resultado publicado pelo `ms-payment` (veja [Reconciliação](#reconciliação-de-pagamentos-por-eventos-rabbitmq)) ou, antes disso, por uma nova tentativa do usuário com a mesma chave. Continua em `PROCESSING` só se o `ms-payment` nunca recebeu a tentativa (BFF caiu entre o claim e a chamada) ou caiu durante a chamada ao gateway; nesses casos não há evento, e a nova tentativa do usuário reenvia a mesma chave sem risco de cobrança dupla.
 - **Sem expiração de carrinho**: carrinhos antigos ficam no banco.
 - **Catálogo via HTTP**: `MsProdutosProductCatalogAdapter` implementa `ProductCatalogPort` com `RestClient` e circuit breaker. 404 vira produto inexistente; qualquer outra falha vira `PRODUCT_CATALOG_UNAVAILABLE` (503). Não há retry automático.
 - **Meios de pagamento via HTTP**: `MsMeiosPagamentoPaymentMethodsAdapter` implementa `PaymentMethodsPort` com `RestClient`. Qualquer falha vira `PAYMENT_METHODS_UNAVAILABLE` (503). O contrato traz `name` e `type`; o `type` é traduzido para o `PaymentMethodType` do BFF, que decide se o meio exige cartão. O frontend continua recebendo só o `name`.
 - **Pagamento no `ms-payment`**: `MsPaymentPaymentProcessorAdapter` implementa `PaymentProcessorPort` com `RestClient` (sobre o `HttpClient` do JDK) e circuit breaker. O valor e a moeda vêm do carrinho gravado, nunca do frontend. Recusa é um resultado normal (`status: DECLINED`), não um erro.
 - **Falha na chamada ao `ms-payment`**: o adapter separa o que **certamente não foi cobrado** (conexão recusada, timeout de conexão, host desconhecido, circuito aberto, 4xx), caso em que o carrinho volta para `PENDING`, do que **pode ter sido cobrado** (timeout de leitura, 5xx, resposta vazia), caso em que o carrinho fica em `PROCESSING`. O `HttpClient` do JDK foi escolhido para esse cliente porque informa o timeout de conexão com uma exceção própria (`HttpConnectTimeoutException`), sem depender do texto da mensagem.
-- **Divergência possível entre BFF e `ms-payment`**: se o `ms-payment` aprovar depois de o BFF desistir (timeout de leitura), o pagamento fica `APPROVED` no `ms-payment` e o carrinho fica em `PROCESSING` no BFF. Não há cobrança dupla, mas também não há reconciliação automática nesta etapa.
-- **Sem evento de pagamento no BFF**: quem cobra e registra o resultado é o `ms-payment`, então eventos de pagamento, quando existirem, são responsabilidade dele. O BFF não publica eventos.
+- **Divergência entre BFF e `ms-payment`**: se o `ms-payment` concluir depois de o BFF desistir (timeout de leitura), o carrinho fica em `PROCESSING` só até o evento do resultado chegar, normalmente em menos de 1 segundo.
+- **O BFF só consome eventos**: quem cobra e registra o resultado é o `ms-payment`, então os eventos de pagamento são dele. O BFF não publica eventos.
+
+### Reconciliação de pagamentos por eventos (RabbitMQ)
+
+O checkout continua **síncrono**: a resposta HTTP do `ms-payment` decide a resposta ao frontend. O evento é a garantia de que o resultado chega ao carrinho mesmo quando essa resposta se perde.
+
+```
+ms-payment ──outbox──► exchange "payments" (topic) ──payment.*──► fila "bff.payment-results" ──► PaymentResultListener
+                                                                     │ rejeitada                    └► PaymentReconciliationService
+                                                                     ▼
+                                              "bff.payment-results.dlx" ──► "bff.payment-results.dlq"
+```
+
+- **Contrato:** `PaymentApproved` / `PaymentDeclined` com `cartId`, `idempotencyKey`, `status`, valor e horário, descrito no [README do ms-payment](../ms-payment/README.md#eventos-rabbitmq). Sem nenhum dado de cartão.
+- **Aplicação por chave**, com as mesmas transições condicionais do checkout:
+
+| Evento | Carrinho | Efeito (`ReconciliationOutcome`) |
+|---|---|---|
+| Aprovado | `PROCESSING` com a mesma chave | Vai para `APPROVED` (`APPROVED`) |
+| Aprovado | Já `APPROVED` com a mesma chave (a resposta HTTP chegou antes) | Nada (`ALREADY_APPROVED`) |
+| Aprovado | Outra chave ou `PENDING` | Nada; log de erro para análise manual, possível estorno (`CHARGED_WITHOUT_ATTEMPT`) |
+| Recusado | `PROCESSING` com a mesma chave | Volta para `PENDING` (`RELEASED`) |
+| Recusado | Outra chave (tentativa antiga) | Nada (`STALE`) |
+
+- **Idempotente:** a entrega é *at-least-once*, e o mesmo evento pode chegar mais de uma vez ou depois da resposta HTTP sem efeito colateral. Checkout e consumidor do mesmo carrinho ao mesmo tempo também são seguros, porque os dois usam os mesmos `UPDATE` condicionais.
+- **Falhas:** payload inválido ou carrinho inexistente nunca vão dar certo e vão direto para a DLQ. Qualquer outro erro (ex.: banco fora do ar) é repetido com backoff (`PAYMENT_RESULTS_MAX_RETRIES`) e, se persistir, vai para a DLQ. As mensagens da DLQ ficam visíveis no painel do RabbitMQ (`http://localhost:15672`).
+- **Topologia:** o BFF declara a fila, a DLQ e o binding; a exchange é do `ms-payment` e é declarada pelos dois com os mesmos argumentos. Tudo é declarado na primeira conexão com o broker, e o BFF sobe sem ele.
 - **Erros inesperados devolvem 500**, no mesmo contrato de erro. Todos os erros de request e de negócio são 4xx. As indisponibilidades de dependências (`P-1011`, `P-1012`, `P-1014`, `P-1015`) usam 503.
 - **Sem algoritmo de Luhn** na validação do cartão, para que qualquer número terminado em `0002` simule a recusa.
 
 ### Próximos passos possíveis
 
 - Usar Redis como cache do catálogo, com um decorator de `ProductCatalogPort`.
-- Consumir eventos de resultado de pagamento publicados pelo `ms-payment` (RabbitMQ ou Kafka) para concluir carrinhos que ficaram em `PROCESSING`.
+- Reprocessamento da DLQ (hoje manual, pelo painel do RabbitMQ) e alerta para `CHARGED_WITHOUT_ATTEMPT`.
 - Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.

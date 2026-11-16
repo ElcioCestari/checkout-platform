@@ -9,6 +9,22 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate # the schema is owned by Flyway (db/migration); Hibernate only checks it
+  # Payment results published by ms-payment (see MessagingConfiguration)
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        # a message that keeps failing goes to the dead letter queue instead of being redelivered forever
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-retries: ${PAYMENT_RESULTS_MAX_RETRIES:4}
+          initial-interval: ${PAYMENT_RESULTS_RETRY_INTERVAL:1s}
+          multiplier: 2
+          max-interval: 10s
 
 logging:
   pattern:
@@ -77,3 +93,8 @@ management:
         readiness:
           # Carts live in the database, so the BFF is not ready without it. The microservices stay out on purpose.
           include: readinessState,db
+  health:
+    rabbit:
+      # Checkout does not depend on the broker (results are reconciled when it is back), so it does not make the
+      # BFF unhealthy or unready.
+      enabled: false

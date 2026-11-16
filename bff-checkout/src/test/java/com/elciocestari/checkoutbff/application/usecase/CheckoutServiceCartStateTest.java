@@ -24,16 +24,12 @@ import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
 import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
-import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -180,56 +176,5 @@ class CheckoutServiceCartStateTest {
         assertEquals(CartStatus.PROCESSING, cartRepository.status(cartId));
         assertNotNull(cartRepository.findById(cartId).orElseThrow().paymentAttemptKey());
         verify(cartRepository, never()).releasePayment(eq(cartId), any());
-    }
-
-    static class InMemoryCartRepository implements CartRepositoryPort {
-        private final Map<UUID, Cart> carts = new HashMap<>();
-        boolean failOnApprove;
-
-        @Override
-        public void save(Cart cart) {
-            carts.put(cart.cartId(), cart);
-        }
-
-        @Override
-        public Optional<Cart> findById(UUID cartId) {
-            return Optional.ofNullable(carts.get(cartId));
-        }
-
-        @Override
-        public boolean claimPayment(UUID cartId, UUID attemptKey) {
-            Cart cart = carts.get(cartId);
-            if (cart == null || cart.status() != CartStatus.PENDING) {
-                return false;
-            }
-            carts.put(cartId, cart.withPaymentAttempt(CartStatus.PROCESSING, attemptKey));
-            return true;
-        }
-
-        @Override
-        public void approvePayment(UUID cartId, UUID attemptKey) {
-            if (failOnApprove) {
-                throw new IllegalStateException("database unavailable");
-            }
-            Cart cart = carts.get(cartId);
-            if (cart == null || cart.status() != CartStatus.PROCESSING || !attemptKey.equals(cart.paymentAttemptKey())) {
-                throw new IllegalStateException("Invalid cart status transition");
-            }
-            carts.put(cartId, cart.withStatus(CartStatus.APPROVED));
-        }
-
-        @Override
-        public boolean releasePayment(UUID cartId, UUID attemptKey) {
-            Cart cart = carts.get(cartId);
-            if (cart == null || cart.status() != CartStatus.PROCESSING || !attemptKey.equals(cart.paymentAttemptKey())) {
-                return false;
-            }
-            carts.put(cartId, cart.withPaymentAttempt(CartStatus.PENDING, null));
-            return true;
-        }
-
-        CartStatus status(UUID cartId) {
-            return carts.get(cartId).status();
-        }
     }
 }

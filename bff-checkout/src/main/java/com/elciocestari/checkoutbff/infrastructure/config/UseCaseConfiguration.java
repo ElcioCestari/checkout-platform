@@ -1,9 +1,11 @@
 package com.elciocestari.checkoutbff.infrastructure.config;
 
 import com.elciocestari.checkoutbff.application.usecase.CheckoutService;
+import com.elciocestari.checkoutbff.application.usecase.PaymentReconciliationService;
 import com.elciocestari.checkoutbff.application.usecase.PreCheckoutService;
 import com.elciocestari.checkoutbff.application.ports.inbound.CheckoutUseCase;
 import com.elciocestari.checkoutbff.application.ports.inbound.PreCheckoutUseCase;
+import com.elciocestari.checkoutbff.application.ports.inbound.ReconcilePaymentUseCase;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentMethodsPort;
@@ -30,6 +32,11 @@ public class UseCaseConfiguration {
             Clock clock
     ) {
         return new CheckoutService(cartRepository, paymentProcessor, clock);
+    }
+
+    @Bean
+    ReconcilePaymentUseCase reconcilePaymentUseCase(CartRepositoryPort cartRepository) {
+        return new PaymentReconciliationService(cartRepository);
     }
 
     @Bean

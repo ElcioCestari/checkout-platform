@@ -30,6 +30,26 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Payment results: ms-payment publishes them (transactional outbox) and the BFF consumes them to complete carts
+  # left PROCESSING. Management UI at http://localhost:15672 (same user and password).
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    container_name: checkout-rabbitmq
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USERNAME:-checkout}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:-checkout}"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   ms-produtos:
     build: ../ms-produtos
     image: ms-produtos:local
@@ -67,10 +87,13 @@ services:
     build: ../ms-payment
     image: ms-payment:local
     container_name: ms-payment
-    # The database is a real dependency (Flyway runs at startup), so wait until it is healthy.
+    # The database is a real dependency (Flyway runs at startup), so wait until it is healthy. The broker is start
+    # order only: payments are accepted without it and their events wait in the outbox.
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_started
     ports:
       - "${MS_PAYMENT_PORT:-8083}:8083"
     environment:
@@ -80,6 +103,9 @@ services:
       MS_PAYMENT_DB_PASSWORD: "${MS_PAYMENT_DB_PASSWORD:-ms_payment}"
       # Latency of the simulated gateway (default none). Only to reproduce timeouts and concurrent requests locally.
       PAYMENT_GATEWAY_SIMULATED_DELAY: "${PAYMENT_GATEWAY_SIMULATED_DELAY:-0ms}"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:-checkout}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-checkout}"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health/readiness"]
@@ -89,11 +115,14 @@ services:
     build: ../bff-checkout
     image: checkout-bff:local
     container_name: checkout-bff
-    # The database must be healthy (Flyway runs at startup). The microservices are start order only: the BFF
-    # tolerates them being down (503 + circuit breaker), so waiting for them would be an artificial coupling.
+    # The database must be healthy (Flyway runs at startup). The microservices and the broker are start order only:
+    # the BFF tolerates them being down (503 + circuit breaker; results are reconciled when the broker is back), so
+    # waiting for them would be an artificial coupling.
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_started
       ms-produtos:
         condition: service_started
       ms-meios-pagamento:
@@ -114,6 +143,9 @@ services:
       BFF_DB_URL: "jdbc:postgresql://postgres:5432/checkout_bff"
       BFF_DB_USERNAME: checkout_bff
       BFF_DB_PASSWORD: "${BFF_DB_PASSWORD:-checkout_bff}"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:-checkout}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-checkout}"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
@@ -121,3 +153,4 @@ services:
 
 volumes:
   postgres-data:
+  rabbitmq-data:

@@ -1,6 +1,6 @@
 # Checkout Platform
 
-Monorepo da plataforma de checkout de assinaturas. Reúne aplicações Spring Boot **independentes**: cada uma tem seu próprio `pom.xml`, Maven Wrapper, Dockerfile e testes. Não há projeto Maven multimódulo nem classes Java compartilhadas entre elas. A comunicação é só por HTTP.
+Monorepo da plataforma de checkout de assinaturas. Reúne aplicações Spring Boot **independentes**: cada uma tem seu próprio `pom.xml`, Maven Wrapper, Dockerfile e testes. Não há projeto Maven multimódulo nem classes Java compartilhadas entre elas. A comunicação é por HTTP e, para os resultados de pagamento, por eventos no RabbitMQ.
 
 ## Arquitetura
 
@@ -24,6 +24,9 @@ Monorepo da plataforma de checkout de assinaturas. Reúne aplicações Spring Bo
  BFF: orquestração, carrinho e seu estado, meios oferecidos por carrinho,
       validação do meio escolhido, contrato de erro
  ms-payment: gateway simulado (recusa do final 0002, código Pix) e registro das tentativas
+
+ Resultados de pagamento (assíncrono, além da resposta HTTP):
+ ms-payment ──outbox──▶ RabbitMQ :5672 (exchange payments) ──▶ bff-checkout (fila bff.payment-results)
 ```
 
 | Aplicação | Responsabilidade | Arquitetura | Porta |
@@ -47,6 +50,16 @@ O `ms-meios-pagamento` só informa quais meios a plataforma aceita. Registrar os
 
 O `ms-payment` decide o resultado da cobrança (gateway simulado). O BFF continua dono do carrinho: valida o carrinho e o meio, reserva o pagamento (`PENDING → PROCESSING`), envia ao `ms-payment` o valor calculado a partir do carrinho gravado e atualiza o estado conforme a resposta. O cartão é validado no BFF, e só os **4 últimos dígitos** seguem para o `ms-payment`: número completo e CVV não saem do BFF. Contrato e tratamento de falhas no [README do ms-payment](ms-payment/README.md) e no [README do BFF](bff-checkout/README.md#decisões-e-limitações).
 
+## Mensageria (RabbitMQ)
+
+O checkout continua **síncrono**: o frontend recebe `APROVADO` ou a recusa na própria resposta. Os eventos garantem que o resultado chegue ao carrinho mesmo quando essa resposta se perde (timeout, queda do BFF, falha ao gravar a aprovação), sem o usuário precisar tentar de novo:
+
+1. O `ms-payment` grava o resultado e o evento `PaymentApproved`/`PaymentDeclined` **na mesma transação** (*transactional outbox*) e o publica na exchange `payments` com confirmação do broker.
+2. O BFF consome a fila `bff.payment-results` e aplica o resultado ao carrinho pela chave de idempotência da tentativa: conclui o carrinho que ficou em `PROCESSING` e ignora resultados repetidos ou de tentativas antigas.
+3. Mensagens que não podem ser aplicadas vão para a DLQ `bff.payment-results.dlq`.
+
+O broker não é necessário para pagar: sem ele, os eventos esperam na outbox e são entregues quando ele voltar. Detalhes no [README do ms-payment](ms-payment/README.md#eventos-rabbitmq) e no [README do BFF](bff-checkout/README.md#reconciliação-de-pagamentos-por-eventos-rabbitmq).
+
 ## Persistência (PostgreSQL)
 
 Cada aplicação é dona dos próprios dados e acessa **só o seu banco**. Em desenvolvimento, um único container PostgreSQL hospeda os três bancos, com usuários separados:
@@ -55,7 +68,7 @@ Cada aplicação é dona dos próprios dados e acessa **só o seu banco**. Em de
 |---|---|---|---|
 | `bff-checkout` | `checkout_bff` | Carrinhos (`cart`), produtos do carrinho no momento do pré-checkout (`cart_product`) e meios oferecidos (`cart_payment_method`) | `JpaCartRepository` implementa `CartRepositoryPort` |
 | `ms-produtos` | `ms_produtos` | Catálogo (`product`) | `JpaProductRepository` implementa `ProductRepository` |
-| `ms-payment` | `ms_payment` | Uma linha por tentativa de pagamento, aprovada ou recusada (`payment`), só com os 4 últimos dígitos ou o código Pix | `JpaPaymentRepository` implementa `PaymentRepository` |
+| `ms-payment` | `ms_payment` | Uma linha por tentativa de pagamento, aprovada ou recusada (`payment`), só com os 4 últimos dígitos ou o código Pix, e os eventos a publicar (`payment_outbox`) | `JpaPaymentRepository` implementa `PaymentRepository` |
 | `ms-meios-pagamento` | — | Continua em memória nesta etapa | `InMemoryPaymentMethodRepository` |
 
 - **Acesso:** Spring Data JPA. As entidades JPA ficam no pacote de persistência de cada aplicação, separadas dos modelos de domínio. Nenhuma classe de persistência é compartilhada.
@@ -116,9 +129,9 @@ Limitações: o rate limit é **global**, não por cliente (um cliente abusivo c
 |---|---|
 | Local | Java 21 ou superior (o Maven vem pelo wrapper `./mvnw` de cada aplicação) e um PostgreSQL. O mais simples é subir só o do compose (veja abaixo) |
 | Docker | Docker e Docker Compose. Não precisa de Java na máquina |
-| Testes | Java 21 e **Docker**: os testes do BFF e do `ms-produtos` usam um PostgreSQL real via Testcontainers |
+| Testes | Java 21 e **Docker**: os testes do BFF, do `ms-produtos` e do `ms-payment` usam um PostgreSQL real via Testcontainers, e os do BFF e do `ms-payment` também um RabbitMQ |
 
-Stack: Java 21 · Spring Boot 4.1 (Web MVC, Actuator, Data JPA) · PostgreSQL 17 · Flyway · Resilience4j (BFF) · JUnit 5 · Mockito · Testcontainers · Docker.
+Stack: Java 21 · Spring Boot 4.1 (Web MVC, Actuator, Data JPA, AMQP) · PostgreSQL 17 · RabbitMQ 4.1 · Flyway · Resilience4j (BFF) · JUnit 5 · Mockito · Testcontainers · Docker.
 
 ## Executando cada aplicação individualmente
 
@@ -224,15 +237,16 @@ docker compose -f infrastructure/docker-compose.yml logs -f
 docker compose -f infrastructure/docker-compose.yml down
 ```
 
-O compose sobe cinco containers: `postgres`, `ms-produtos`, `ms-meios-pagamento`, `ms-payment` e `checkout-bff`.
+O compose sobe seis containers: `postgres`, `rabbitmq`, `ms-produtos`, `ms-meios-pagamento`, `ms-payment` e `checkout-bff`. O painel do RabbitMQ fica em `http://localhost:15672` (usuário e senha `checkout`).
 
-Cada aplicação tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. O PostgreSQL usa `pg_isready`. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`.
+Cada aplicação tem um healthcheck que chama a readiness do Actuator com `curl` (que já vem na imagem `eclipse-temurin:21-jre`), a cada 10s, com timeout de 3s, 3 tentativas e 40s de tolerância na subida. O PostgreSQL usa `pg_isready` e o RabbitMQ, `rabbitmq-diagnostics ping`. Acompanhe com `docker compose -f infrastructure/docker-compose.yml ps`.
 
 Dependências entre containers:
 - O BFF, o `ms-produtos` e o `ms-payment` **esperam o PostgreSQL ficar `healthy`** (`service_healthy`). O banco é uma dependência real: o Flyway roda na subida e a aplicação não funciona sem ele.
+- O BFF e o `ms-payment` só esperam o RabbitMQ **iniciar** (`service_started`): os dois funcionam sem ele, e os eventos esperam na outbox ou na fila.
 - O BFF só espera os microsserviços **iniciarem** (`service_started`). Ele trata a ausência deles com 503 e circuit breaker, e esperar o `healthy` criaria um acoplamento artificial. Um container `healthy` indica que **a própria aplicação** está pronta, não que os serviços que ela chama estejam no ar.
 
-Os dados ficam no volume `postgres-data` e sobrevivem a `down` e a reinícios. O script `infrastructure/postgres/init-databases.sh`, que cria os bancos e usuários, **só roda quando o volume é criado**. Para recomeçar do zero (ou depois de mudar o script ou as senhas), apague o volume. **Quem já tinha o volume de antes do `ms-payment` precisa fazer isso uma vez**, senão o banco `ms_payment` não existe e o `ms-payment` não sobe:
+Os dados ficam nos volumes `postgres-data` e `rabbitmq-data` (filas e mensagens pendentes) e sobrevivem a `down` e a reinícios. O script `infrastructure/postgres/init-databases.sh`, que cria os bancos e usuários, **só roda quando o volume é criado**. Para recomeçar do zero (ou depois de mudar o script ou as senhas), apague o volume. **Quem já tinha o volume de antes do `ms-payment` precisa fazer isso uma vez**, senão o banco `ms_payment` não existe e o `ms-payment` não sobe:
 
 ```bash
 docker compose -f infrastructure/docker-compose.yml down -v
@@ -245,6 +259,8 @@ docker compose -f infrastructure/docker-compose.yml down -v
 | `BFF_DB_PASSWORD` | `checkout_bff` | Senha do usuário `checkout_bff` |
 | `MS_PRODUTOS_DB_PASSWORD` | `ms_produtos` | Senha do usuário `ms_produtos` |
 | `MS_PAYMENT_DB_PASSWORD` | `ms_payment` | Senha do usuário `ms_payment` |
+| `RABBITMQ_USERNAME` / `RABBITMQ_PASSWORD` | `checkout` / `checkout` | Usuário do RabbitMQ, usado pelo BFF e pelo `ms-payment` |
+| `RABBITMQ_PORT` / `RABBITMQ_MANAGEMENT_PORT` | `5672` / `15672` | Portas publicadas do RabbitMQ (AMQP e painel) |
 
 As senhas padrão servem só para desenvolvimento.
 
@@ -268,7 +284,7 @@ cd ms-payment && ./mvnw test
 
 Os testes do BFF **não** precisam dos microsserviços rodando. Os testes de integração usam versões falsas do `ms-produtos`, do `ms-meios-pagamento` e do `ms-payment` (`HttpServer` do JDK), e os testes dos adapters usam o `MockRestServiceServer`.
 
-Os testes do BFF, do `ms-produtos` e do `ms-payment` **precisam do Docker**: o Testcontainers sobe um PostgreSQL 17 real e descartável (URL `jdbc:tc:` em `src/test/resources/application.properties`). Nenhum banco local é usado. Na primeira execução, a imagem `postgres:17-alpine` é baixada.
+Os testes do BFF, do `ms-produtos` e do `ms-payment` **precisam do Docker**: o Testcontainers sobe um PostgreSQL 17 real e descartável (URL `jdbc:tc:` em `src/test/resources/application.properties`). Os testes de mensageria do BFF e do `ms-payment` sobem também um RabbitMQ (`rabbitmq:4.1-management-alpine`). Nenhum banco ou broker local é usado. Na primeira execução, as imagens são baixadas.
 
 Detalhes de API, contrato de erro, regras de negócio e coleções `.http` estão no [README do BFF](bff-checkout/README.md). Os contratos dos microsserviços estão nos READMEs do [ms-produtos](ms-produtos/README.md), do [ms-meios-pagamento](ms-meios-pagamento/README.md) e do [ms-payment](ms-payment/README.md).
 
