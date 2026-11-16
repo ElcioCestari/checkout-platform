@@ -58,7 +58,7 @@ resilience4j:
   ratelimiter:
     instances:
       checkout:
-        limit-for-period: ${RATE_LIMIT_CHECKOUT_LIMIT:10}
+        limit-for-period: ${RATE_LIMIT_CHECKOUT_LIMIT:100}
         limit-refresh-period: ${RATE_LIMIT_CHECKOUT_WINDOW:1m}
         timeout-duration: 0s # reject immediately instead of making the request wait for a permit
 

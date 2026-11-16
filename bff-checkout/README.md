@@ -511,7 +511,7 @@ HTTP/1.1 503
 
 ### Rate limiting do checkout
 
-`POST /operations/checkout` aceita no máximo **10 requisições por minuto** nesta instância, somando todos os clientes. O limite usa a anotação `@RateLimiter` do Resilience4j, a mesma biblioteca do circuit breaker:
+`POST /operations/checkout` aceita no máximo **100 requisições por minuto** nesta instância, somando todos os clientes. O limite usa a anotação `@RateLimiter` do Resilience4j, a mesma biblioteca do circuit breaker:
 
 ```java
 @PostMapping("/checkout")
@@ -523,13 +523,13 @@ A requisição excedente recebe `RequestNotPermitted` antes de o método rodar: 
 
 | Variável | Padrão | Significado |
 |---|---|---|
-| `RATE_LIMIT_CHECKOUT_LIMIT` | `10` | Requisições permitidas por período (`limit-for-period`) |
+| `RATE_LIMIT_CHECKOUT_LIMIT` | `100` | Requisições permitidas por período (`limit-for-period`) |
 | `RATE_LIMIT_CHECKOUT_WINDOW` | `1m` | Período em que as permissões são renovadas (`limit-refresh-period`: `30s`, `1m`, `1h`, ...) |
 
 `timeout-duration` é `0s`: sem permissão disponível, a requisição é recusada na hora em vez de ficar esperando.
 
 ```http
-POST /operations/checkout   (11ª requisição no mesmo minuto)
+POST /operations/checkout   (101ª requisição no mesmo minuto)
 
 HTTP/1.1 429
 {

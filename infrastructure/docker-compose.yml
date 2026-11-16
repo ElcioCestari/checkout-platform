@@ -108,6 +108,9 @@ services:
       MS_MEIOS_PAGAMENTO_URL: "http://ms-meios-pagamento:8082"
       MS_PAYMENT_URL: "http://ms-payment:8083"
       MS_PAYMENT_READ_TIMEOUT: "${MS_PAYMENT_READ_TIMEOUT:-5s}"
+      # Global rate limit of POST /operations/checkout (shared by all clients of this instance).
+      RATE_LIMIT_CHECKOUT_LIMIT: "${RATE_LIMIT_CHECKOUT_LIMIT:-100}"
+      RATE_LIMIT_CHECKOUT_WINDOW: "${RATE_LIMIT_CHECKOUT_WINDOW:-1m}"
       BFF_DB_URL: "jdbc:postgresql://postgres:5432/checkout_bff"
       BFF_DB_USERNAME: checkout_bff
       BFF_DB_PASSWORD: "${BFF_DB_PASSWORD:-checkout_bff}"
