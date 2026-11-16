@@ -373,7 +373,7 @@ src/main/java/com/elciocestari/checkoutbff
 │   ├── exceptions/             # Erros de negócio
 │   └── ports/outbound/         # O que o núcleo precisa do mundo externo
 │                               #   ProductCatalogPort, PaymentMethodsPort,
-│                               #   PaymentProcessorPort, CartRepositoryPort, EventPublisherPort
+│                               #   PaymentProcessorPort, CartRepositoryPort
 ├── application/                # Casos de uso (Java puro)
 │   ├── ports/inbound/          # Contratos de entrada: CheckoutUseCase, PreCheckoutUseCase
 │   ├── command/                # Intenções de execução: CheckoutCommand, PreCheckoutCommand, CardInput
@@ -386,8 +386,7 @@ src/main/java/com/elciocestari/checkoutbff
     │   │   ├── mspayment/      # Cliente HTTP do ms-payment (adapter, DTOs, propriedades)
     │   │   ├── msprodutos/     # Cliente HTTP do ms-produtos (adapter, DTO, propriedades)
     │   │   └── msmeiospagamento/ # Cliente HTTP do ms-meios-pagamento (adapter, DTO, propriedades)
-    │   ├── persistence/        # Carrinhos no PostgreSQL (JpaCartRepository, entidade e repositório Spring Data)
-    │   └── events/             # Publicação assíncrona do evento de pagamento aprovado
+    │   └── persistence/        # Carrinhos no PostgreSQL (JpaCartRepository, entidade e repositório Spring Data)
     └── config/                 # Casos de uso como beans, clientes HTTP, Clock, TraceIdFilter
 ```
 
@@ -423,7 +422,7 @@ O controller converte o Request DTO em Command e o Result em Response DTO. `doma
 
 ## Observabilidade
 
-- Toda resposta traz o cabeçalho **`X-Trace-Id`**. O mesmo id aparece nos logs (`[traceId=...]`), inclusive nos logs do processamento assíncrono do evento de pagamento aprovado.
+- Toda resposta traz o cabeçalho **`X-Trace-Id`**. O mesmo id aparece nos logs (`[traceId=...]`).
 - Erros inesperados são logados com stack trace. O cliente recebe só o contrato de erro.
 
 ---
@@ -565,12 +564,12 @@ HTTP/1.1 429
 - **Pagamento no `ms-payment`**: `MsPaymentPaymentProcessorAdapter` implementa `PaymentProcessorPort` com `RestClient` (sobre o `HttpClient` do JDK) e circuit breaker. O valor e a moeda vêm do carrinho gravado, nunca do frontend. Recusa é um resultado normal (`status: DECLINED`), não um erro.
 - **Falha na chamada ao `ms-payment`**: o adapter separa o que **certamente não foi cobrado** (conexão recusada, timeout de conexão, host desconhecido, circuito aberto, 4xx), caso em que o carrinho volta para `PENDING`, do que **pode ter sido cobrado** (timeout de leitura, 5xx, resposta vazia), caso em que o carrinho fica em `PROCESSING`. O `HttpClient` do JDK foi escolhido para esse cliente porque informa o timeout de conexão com uma exceção própria (`HttpConnectTimeoutException`), sem depender do texto da mensagem.
 - **Divergência possível entre BFF e `ms-payment`**: se o `ms-payment` aprovar depois de o BFF desistir (timeout de leitura), o pagamento fica `APPROVED` no `ms-payment` e o carrinho fica em `PROCESSING` no BFF. Não há cobrança dupla, mas também não há reconciliação automática nesta etapa.
-- **Evento de pagamento aprovado**: publicado de forma assíncrona como evento da aplicação (Spring) e consumido por um listener que só faz log. É o ponto de extensão para um broker (RabbitMQ/Kafka).
+- **Sem evento de pagamento no BFF**: quem cobra e registra o resultado é o `ms-payment`, então eventos de pagamento, quando existirem, são responsabilidade dele. O BFF não publica eventos.
 - **Erros inesperados devolvem 500**, no mesmo contrato de erro. Todos os erros de request e de negócio são 4xx. As indisponibilidades de dependências (`P-1011`, `P-1012`, `P-1014`, `P-1015`) usam 503.
 - **Sem algoritmo de Luhn** na validação do cartão, para que qualquer número terminado em `0002` simule a recusa.
 
 ### Próximos passos possíveis
 
 - Usar Redis como cache do catálogo, com um decorator de `ProductCatalogPort`.
-- Publicar o evento de pagamento aprovado em RabbitMQ ou Kafka, implementando `EventPublisherPort`.
+- Consumir eventos de resultado de pagamento publicados pelo `ms-payment` (RabbitMQ ou Kafka) para concluir carrinhos que ficaram em `PROCESSING`.
 - Rate limit por cliente (IP ou usuário) e distribuído entre réplicas, por exemplo com Bucket4j + Redis.

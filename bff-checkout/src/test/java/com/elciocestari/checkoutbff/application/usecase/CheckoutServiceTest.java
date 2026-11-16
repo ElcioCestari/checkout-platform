@@ -24,7 +24,6 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedExcepti
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.models.Cart;
 import com.elciocestari.checkoutbff.domain.models.CartStatus;
-import com.elciocestari.checkoutbff.domain.models.PaymentApprovedEvent;
 import com.elciocestari.checkoutbff.domain.models.PaymentCard;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethod;
 import com.elciocestari.checkoutbff.domain.models.PaymentMethodType;
@@ -32,7 +31,6 @@ import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -56,8 +54,6 @@ class CheckoutServiceTest {
     private CartRepositoryPort cartRepository;
     @Mock
     private PaymentProcessorPort paymentProcessor;
-    @Mock
-    private EventPublisherPort eventPublisher;
 
     private static final Instant PROCESSED_AT = Instant.parse("2026-11-12T12:00:00Z");
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-12T12:00:00Z"), ZoneOffset.UTC);
@@ -88,7 +84,7 @@ class CheckoutServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new CheckoutService(cartRepository, paymentProcessor, eventPublisher, clock);
+        service = new CheckoutService(cartRepository, paymentProcessor, clock);
         cartId = UUID.randomUUID();
         Product product = new Product("premium", "Plano Premium", "Plano", new BigDecimal("39.90"), "BRL");
         cart = new Cart(cartId, List.of(product), List.of(creditCard, pix),
@@ -112,7 +108,6 @@ class CheckoutServiceTest {
         );
         assertEquals(cart.products(), result.products());
         verify(cartRepository).approvePayment(eq(cartId), any());
-        verify(eventPublisher).publish(any(PaymentApprovedEvent.class));
         verify(cartRepository, never()).releasePayment(eq(cartId), any());
     }
 
@@ -128,7 +123,6 @@ class CheckoutServiceTest {
         );
 
         verify(cartRepository).releasePayment(eq(cartId), any());
-        verify(eventPublisher, never()).publish(any(PaymentApprovedEvent.class));
     }
 
     @Test
@@ -265,7 +259,6 @@ class CheckoutServiceTest {
         // ms-payment already charged: releasing the cart would allow a second charge
         verify(cartRepository).approvePayment(eq(cartId), any());
         verify(cartRepository, never()).releasePayment(eq(cartId), any());
-        verify(eventPublisher, never()).publish(any(PaymentApprovedEvent.class));
     }
 
     // --- idempotency key ---

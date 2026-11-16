@@ -25,7 +25,6 @@ import com.elciocestari.checkoutbff.domain.models.PaymentOrder;
 import com.elciocestari.checkoutbff.domain.models.PaymentResult;
 import com.elciocestari.checkoutbff.domain.models.Product;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -53,8 +52,6 @@ class CheckoutServiceCartStateTest {
 
     @Mock
     private PaymentProcessorPort paymentProcessor;
-    @Mock
-    private EventPublisherPort eventPublisher;
 
     private InMemoryCartRepository cartRepository;
     private CheckoutService service;
@@ -64,7 +61,7 @@ class CheckoutServiceCartStateTest {
     void setUp() {
         cartRepository = spy(new InMemoryCartRepository());
         Clock clock = Clock.fixed(PROCESSED_AT, ZoneOffset.UTC);
-        service = new CheckoutService(cartRepository, paymentProcessor, eventPublisher, clock);
+        service = new CheckoutService(cartRepository, paymentProcessor, clock);
         cartId = UUID.randomUUID();
         Product product = new Product("premium", "Plano Premium", "Plano", new BigDecimal("39.90"), "BRL");
         cartRepository.save(new Cart(cartId, List.of(product),

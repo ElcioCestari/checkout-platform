@@ -14,11 +14,9 @@ import com.elciocestari.checkoutbff.domain.exceptions.PaymentNotConfirmedExcepti
 import com.elciocestari.checkoutbff.domain.exceptions.PaymentServiceUnavailableException;
 import com.elciocestari.checkoutbff.domain.models.*;
 import com.elciocestari.checkoutbff.domain.ports.outbound.CartRepositoryPort;
-import com.elciocestari.checkoutbff.domain.ports.outbound.EventPublisherPort;
 import com.elciocestari.checkoutbff.domain.ports.outbound.PaymentProcessorPort;
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.Instant;
 import java.time.YearMonth;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -31,18 +29,15 @@ public class CheckoutService implements CheckoutUseCase {
 
     private final CartRepositoryPort cartRepository;
     private final PaymentProcessorPort paymentProcessor;
-    private final EventPublisherPort eventPublisher;
     private final Clock clock;
 
     public CheckoutService(
             CartRepositoryPort cartRepository,
             PaymentProcessorPort paymentProcessor,
-            EventPublisherPort eventPublisher,
             Clock clock
     ) {
         this.cartRepository = cartRepository;
         this.paymentProcessor = paymentProcessor;
-        this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
 
@@ -114,13 +109,11 @@ public class CheckoutService implements CheckoutUseCase {
             // Charged: from here on nothing sets nothingCharged, so even if recording APPROVED fails (P1) the cart
             // is not released.
             cartRepository.approvePayment(cartId, attemptKey);
-            Instant paidAt = result.processedAt();
-            eventPublisher.publish(new PaymentApprovedEvent(cartId, amount, paidAt));
 
             return new CheckoutResult(
                     cartId,
                     "APROVADO",
-                    paidAt,
+                    result.processedAt(),
                     new CheckoutResult.Payment(paymentMethod.name(), result.lastDigits(), amount, currency),
                     cart.products()
             );
