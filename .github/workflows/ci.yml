@@ -29,6 +29,9 @@ jobs:
           java-version: 21
           distribution: temurin
           cache: maven
+      # the wrapper downloads Maven from Maven Central, which now and then fails: try up to three times
+      - name: Download Maven
+        run: ./mvnw -B -v || (sleep 15 && ./mvnw -B -v) || (sleep 45 && ./mvnw -B -v)
       # Tests start PostgreSQL and RabbitMQ with Testcontainers, using the runner's Docker
       - name: Test
         run: ./mvnw -B verify
