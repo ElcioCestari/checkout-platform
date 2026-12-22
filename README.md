@@ -1,5 +1,7 @@
 # Checkout Platform
 
+[![CI](https://github.com/ElcioCestari/checkout-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/ElcioCestari/checkout-platform/actions/workflows/ci.yml)
+
 Plataforma de checkout de assinaturas: um BFF e três microsserviços Spring Boot independentes (cada um com seu `pom.xml`, Dockerfile e testes), PostgreSQL e RabbitMQ.
 
 ## Arquitetura
